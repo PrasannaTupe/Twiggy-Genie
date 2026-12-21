@@ -4,7 +4,9 @@ from typing import Any
 from supabase import Client
 
 from app.db.supabase import get_supabase_client
+from datetime import datetime, timezone
 
+from fastapi import HTTPException
 
 def sync_clerk_user(
     clerk_user_id: str,
@@ -59,3 +61,74 @@ def sync_clerk_user(
         "user": user_response.data,
         "profile": profile_response.data,
     }
+
+
+def get_user_profile(
+    clerk_user_id: str,
+    client: Client | None = None,
+) -> dict[str, Any]:
+    """Retrieve the authenticated user's profile."""
+    db = client or get_supabase_client()
+
+    response = (
+        db.table("user_profiles")
+        .select("*")
+        .eq("user_id", clerk_user_id)
+        .single()
+        .execute()
+    )
+
+    if not response.data:
+        raise HTTPException(
+            status_code=404,
+            detail="User profile not found.",
+        )
+
+    return response.data
+
+
+def update_user_profile(
+    clerk_user_id: str,
+    updates: dict[str, Any],
+    client: Client | None = None,
+) -> dict[str, Any]:
+    """Update only the supplied fields of the authenticated user's profile."""
+    db = client or get_supabase_client()
+
+    existing = get_user_profile(clerk_user_id, db)
+
+    updated_data = {
+        **existing,
+        **updates,
+    }
+
+    # Validate the combined budget, including previously saved values.
+    budget_min = updated_data.get("budget_min")
+    budget_max = updated_data.get("budget_max")
+
+    if (
+        budget_min is not None
+        and budget_max is not None
+        and budget_min > budget_max
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Minimum budget cannot exceed maximum budget.",
+        )
+
+    updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+
+    response = (
+        db.table("user_profiles")
+        .update(updates)
+        .eq("user_id", clerk_user_id)
+        .execute()
+    )
+
+    if not response.data:
+        raise HTTPException(
+            status_code=404,
+            detail="User profile could not be updated.",
+        )
+
+    return response.data[0]

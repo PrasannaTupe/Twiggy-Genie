@@ -7,7 +7,12 @@ from app.api.dependencies.auth import get_current_user
 from app.repositories.user_repository import sync_clerk_user
 
 router = APIRouter(prefix="/api/users", tags=["Users"])
-
+from app.repositories.user_repository import (
+    get_user_profile,
+    sync_clerk_user,
+    update_user_profile,
+)
+from app.schemas.user_profile import UserProfileUpdate
 
 @router.get("/me")
 def get_my_user(
@@ -20,3 +25,29 @@ def get_my_user(
         clerk_user_id=clerk_user_id,
         claims=claims,
     )
+
+
+@router.get("/me/profile")
+def get_my_profile(
+    claims: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Return the authenticated user's profile."""
+    return get_user_profile(claims["sub"])
+
+
+@router.patch("/me/profile")
+def update_my_profile(
+    profile: UserProfileUpdate,
+    claims: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Update the authenticated user's profile."""
+    updates = profile.model_dump(exclude_unset=True)
+
+    if not updates:
+        return get_user_profile(claims["sub"])
+
+    return update_user_profile(
+        clerk_user_id=claims["sub"],
+        updates=updates,
+    )
+
