@@ -7,6 +7,23 @@ from fastapi import HTTPException
 from app.repositories import cart_repository
 from app.repositories.dish_repository import get_dish_by_id
 from app.repositories.restaurant_repository import get_restaurant_by_id
+from app.repositories.user_repository import get_user_profile
+from app.services.dietary_service import get_dish_restriction_reasons
+
+
+def _check_dish_for_user(user_id: str, dish: dict[str, Any]) -> None:
+    """Reject dishes that conflict with the user's saved dietary profile."""
+    profile = get_user_profile(user_id)
+    reasons = get_dish_restriction_reasons(dish, profile)
+
+    if reasons:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "This dish does not meet your dietary requirements.",
+                "reasons": reasons,
+            },
+        )
 
 
 def _get_cart_response(cart: dict[str, Any]) -> dict[str, Any]:
@@ -14,10 +31,7 @@ def _get_cart_response(cart: dict[str, Any]) -> dict[str, Any]:
     restaurant = get_restaurant_by_id(cart["restaurant_id"])
 
     if not restaurant:
-        raise HTTPException(
-            status_code=404,
-            detail="Cart restaurant not found.",
-        )
+        raise HTTPException(status_code=404, detail="Cart restaurant not found.")
 
     cart_items = cart_repository.get_cart_items(cart["id"])
 
@@ -85,10 +99,8 @@ def _run_cart_mutation(
             (
                 "cart belongs to another restaurant",
                 409,
-                (
-                    "Your active cart contains dishes from another restaurant. "
-                    "Clear your cart before ordering from a different restaurant."
-                ),
+                "Your active cart contains dishes from another restaurant. "
+                "Clear your cart before ordering from a different restaurant.",
             ),
             (
                 "dish cannot have more than 20 units",
@@ -106,17 +118,12 @@ def _run_cart_mutation(
 
         for keyword, status_code, detail in error_mappings:
             if keyword in error_message:
-                raise HTTPException(
-                    status_code=status_code,
-                    detail=detail,
-                ) from exc
+                raise HTTPException(status_code=status_code, detail=detail) from exc
 
-        # Do not disguise unexpected database or infrastructure errors.
         raise
 
 
 def get_user_cart(user_id: str) -> dict[str, Any] | None:
-    """Return the user's active cart, or None if it does not exist."""
     cart = cart_repository.get_active_cart(user_id)
 
     if not cart:
@@ -130,12 +137,15 @@ def add_item_to_cart(
     dish_id: str,
     quantity: int = 1,
 ) -> dict[str, Any]:
-    """Add a dish using an atomic database mutation."""
     if not 1 <= quantity <= 20:
-        raise HTTPException(
-            status_code=422,
-            detail="Quantity must be between 1 and 20.",
-        )
+        raise HTTPException(status_code=422, detail="Quantity must be between 1 and 20.")
+
+    dish = get_dish_by_id(dish_id)
+
+    if not dish:
+        raise HTTPException(status_code=404, detail="Dish not found.")
+
+    _check_dish_for_user(user_id, dish)
 
     _run_cart_mutation(
         user_id=user_id,
@@ -160,12 +170,8 @@ def update_user_cart_item(
     item_id: str,
     quantity: int,
 ) -> dict[str, Any]:
-    """Set an item's quantity using an atomic database mutation."""
     if not 1 <= quantity <= 20:
-        raise HTTPException(
-            status_code=422,
-            detail="Quantity must be between 1 and 20.",
-        )
+        raise HTTPException(status_code=422, detail="Quantity must be between 1 and 20.")
 
     _run_cart_mutation(
         user_id=user_id,
@@ -177,19 +183,12 @@ def update_user_cart_item(
     refreshed_cart = get_user_cart(user_id)
 
     if not refreshed_cart:
-        raise HTTPException(
-            status_code=500,
-            detail="Cart could not be retrieved after updating.",
-        )
+        raise HTTPException(status_code=500, detail="Cart could not be retrieved.")
 
     return refreshed_cart
 
 
-def remove_item_from_cart(
-    user_id: str,
-    item_id: str,
-) -> dict[str, Any]:
-    """Remove an item using an atomic database mutation."""
+def remove_item_from_cart(user_id: str, item_id: str) -> dict[str, Any]:
     _run_cart_mutation(
         user_id=user_id,
         action="remove",
@@ -199,27 +198,17 @@ def remove_item_from_cart(
     refreshed_cart = get_user_cart(user_id)
 
     if not refreshed_cart:
-        raise HTTPException(
-            status_code=500,
-            detail="Cart could not be retrieved after updating.",
-        )
+        raise HTTPException(status_code=500, detail="Cart could not be retrieved.")
 
     return refreshed_cart
 
 
 def clear_user_cart(user_id: str) -> dict[str, Any]:
-    """Clear the active cart using an atomic database mutation."""
-    _run_cart_mutation(
-        user_id=user_id,
-        action="clear",
-    )
+    _run_cart_mutation(user_id=user_id, action="clear")
 
     refreshed_cart = get_user_cart(user_id)
 
     if not refreshed_cart:
-        raise HTTPException(
-            status_code=500,
-            detail="Cart could not be retrieved after clearing.",
-        )
+        raise HTTPException(status_code=500, detail="Cart could not be retrieved.")
 
     return refreshed_cart

@@ -8,12 +8,15 @@ from app.api.routes.restaurants import router as restaurants_router
 from app.api.routes.dishes import router as dishes_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.users import router as users_router
+from app.api.routes.cart import router as cart_router
+from app.api.routes.orders import router as orders_router
+
 
 def create_app() -> FastAPI:
     application = FastAPI(
         title=settings.app_name,
         description="Backend API for Twiggy Genie food ordering.",
-        version="0.1.0",
+        version="0.2.0",
         debug=settings.debug,
     )
 
@@ -30,6 +33,9 @@ def create_app() -> FastAPI:
     application.include_router(dishes_router)
     application.include_router(auth_router)
     application.include_router(users_router)
+    application.include_router(cart_router)
+    application.include_router(orders_router)
+
     return application
 
 

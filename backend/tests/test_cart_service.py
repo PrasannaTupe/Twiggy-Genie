@@ -15,6 +15,61 @@ DISH_ID = "D0001"
 ITEM_ID = "00000000-0000-0000-0000-000000000001"
 
 
+@pytest.fixture(autouse=True)
+def mock_default_user_profile(monkeypatch):
+    """Provide a neutral dietary profile for cart service tests."""
+    monkeypatch.setattr(
+        cart_service,
+        "get_user_profile",
+        lambda user_id: {
+            "user_id": user_id,
+            "dietary_preferences": [],
+            "allergens": [],
+        },
+    )
+
+
+def test_add_item_rejects_dietary_incompatible_dish(
+    monkeypatch,
+    sample_dish,
+):
+    dish = {
+        **sample_dish,
+        "veg_type": "nonveg",
+        "allergen_data_status": "verified",
+        "allergens": [],
+    }
+
+    monkeypatch.setattr(
+        cart_service,
+        "get_dish_by_id",
+        lambda dish_id: dish,
+    )
+
+    monkeypatch.setattr(
+        cart_service,
+        "get_user_profile",
+        lambda user_id: {
+            "user_id": user_id,
+            "dietary_preferences": ["veg"],
+            "allergens": [],
+        },
+    )
+
+    mutation_mock = Mock()
+
+    monkeypatch.setattr(
+        cart_service.cart_repository,
+        "mutate_active_cart",
+        mutation_mock,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        cart_service.add_item_to_cart(USER_ID, DISH_ID)
+
+    assert exc.value.status_code == 422
+    mutation_mock.assert_not_called()
+
 @pytest.fixture
 def sample_cart():
     return {
@@ -36,6 +91,10 @@ def sample_dish():
         "name": "Paneer Tikka",
         "price": "180.00",
         "is_available": True,
+        "veg_type": "veg",
+        "jain_friendly": False,
+        "allergen_data_status": "verified",
+        "allergens": [],
     }
 
 
