@@ -83,6 +83,7 @@ def list_dishes(
     response = (
         query
         .order("rating", desc=True)
+        .order("id")
         .range(offset, offset + limit - 1)
         .execute()
     )
