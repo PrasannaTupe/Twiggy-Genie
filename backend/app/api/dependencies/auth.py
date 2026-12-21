@@ -1,22 +1,23 @@
 
+import logging
 from functools import lru_cache
 from typing import Any
 
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import PyJWKClient
 from jwt.exceptions import InvalidTokenError, PyJWKClientError
 
 from app.config import settings
 
+logger = logging.getLogger(__name__)
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
 @lru_cache(maxsize=1)
 def get_jwks_client() -> PyJWKClient:
-    """Create a cached Clerk JWKS client."""
     if not settings.clerk_jwks_url:
         raise ValueError("CLERK_JWKS_URL is not configured.")
 
@@ -26,18 +27,17 @@ def get_jwks_client() -> PyJWKClient:
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ) -> dict[str, Any]:
-    """Verify a Clerk JWT and return its trusted claims."""
 
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
+            status_code=401,
             detail="Authentication required.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
     if not settings.clerk_issuer or not settings.clerk_jwks_url:
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            status_code=503,
             detail="Authentication service is not configured.",
         )
 
@@ -59,9 +59,26 @@ def get_current_user(
 
         return claims
 
-    except (InvalidTokenError, PyJWKClientError, ValueError):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired authentication token.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+    except jwt.ExpiredSignatureError:
+        logger.warning("Clerk JWT verification failed: token expired.")
+
+    except jwt.InvalidIssuerError:
+        logger.error("Clerk JWT verification failed: issuer mismatch.")
+
+    except jwt.InvalidSignatureError:
+        logger.error("Clerk JWT verification failed: invalid signature.")
+
+    except PyJWKClientError:
+        logger.exception("Clerk JWKS lookup failed.")
+
+    except InvalidTokenError:
+        logger.exception("Clerk JWT verification failed: invalid token.")
+
+    except ValueError:
+        logger.exception("Clerk authentication configuration error.")
+
+    raise HTTPException(
+        status_code=401,
+        detail="Invalid or expired authentication token.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )

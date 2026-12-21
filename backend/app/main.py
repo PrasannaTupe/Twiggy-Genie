@@ -7,7 +7,7 @@ from app.api.routes.health import router as health_router
 from app.api.routes.restaurants import router as restaurants_router
 from app.api.routes.dishes import router as dishes_router
 from app.api.routes.auth import router as auth_router
-
+from app.api.routes.users import router as users_router
 
 def create_app() -> FastAPI:
     application = FastAPI(
@@ -29,7 +29,7 @@ def create_app() -> FastAPI:
     application.include_router(restaurants_router)
     application.include_router(dishes_router)
     application.include_router(auth_router)
-
+    application.include_router(users_router)
     return application
 
 

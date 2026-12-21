@@ -29,7 +29,7 @@ export default function AuthCheckPage() {
       }
 
       // Send the token to FastAPI for verification.
-      const response = await fetch(`${API_URL}/api/auth/me`, {
+      const response = await fetch(`${API_URL}/api/users/me`, {
         method: "GET",
         headers: {
           Authorization: `Bearer ${token}`,
