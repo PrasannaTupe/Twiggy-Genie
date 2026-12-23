@@ -72,3 +72,18 @@ def list_restaurants(
     )
 
     return response.data or []
+
+
+def list_restaurant_coordinates(
+    client: Client | None = None,
+) -> list[dict[str, Any]]:
+    """Retrieve coordinates for all restaurants."""
+    db = client or get_supabase_client()
+
+    response = (
+        db.table("restaurants")
+        .select("id,lat,lng")
+        .execute()
+    )
+
+    return response.data or []

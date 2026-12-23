@@ -55,6 +55,14 @@ type Cart = {
   subtotal: number | string;
 };
 
+type OrderStatusHistoryEntry = {
+  previous_status?: string | null;
+  new_status?: string | null;
+  status?: string | null;
+  notes?: string | null;
+  created_at?: string;
+};
+
 type Order = {
   id: string;
   status?: string;
@@ -62,12 +70,10 @@ type Order = {
   subtotal?: number | string;
   total_amount?: number | string;
   delivery_address?: string;
+  estimated_delivery_minutes?: number | null;
   created_at?: string;
   items?: CartItem[];
-  status_history?: Array<{
-    status?: string;
-    created_at?: string;
-  }>;
+  status_history?: OrderStatusHistoryEntry[];
 };
 
 type Profile = {
@@ -117,12 +123,53 @@ function money(value: number | string | null | undefined) {
   }).format(amount);
 }
 
-function prettyStatus(value?: string) {
-  if (!value) return "Unknown";
+const ORDER_STATUS_LABELS: Record<string, string> = {
+  placed: "Order placed",
+  confirmed: "Order confirmed",
+  preparing: "Preparing your food",
+  ready: "Food ready",
+  out_for_delivery: "Out for delivery",
+  delivered: "Delivered",
+  cancelled: "Cancelled",
+};
 
-  return value
-    .replaceAll("_", " ")
-    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+const ORDER_PROGRESSION_STEPS = [
+  "placed",
+  "confirmed",
+  "preparing",
+  "ready",
+  "out_for_delivery",
+  "delivered",
+] as const;
+
+function normalizeOrderStatus(value?: string | null): string {
+  return (value || "").trim().toLowerCase();
+}
+
+function prettyStatus(value?: string | null) {
+  const key = normalizeOrderStatus(value);
+  if (!key) return "Status update";
+  return ORDER_STATUS_LABELS[key] ?? "Status update";
+}
+
+function formatOrderTimestamp(value?: string | null): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+
+  const datePart = new Intl.DateTimeFormat("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(date);
+
+  const timePart = new Intl.DateTimeFormat("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).format(date);
+
+  return `${datePart}, ${timePart}`;
 }
 
 function formatTime24To12(timeStr: string): string | null {
@@ -534,6 +581,43 @@ export default function AppShell() {
 
     refreshUserData().catch((error) => setPageError(errorMessage(error)));
   }, [isLoaded, isSignedIn, refreshUserData]);
+
+  useEffect(() => {
+    if (!isLoaded || !isSignedIn || activeTab !== "orders" || !selectedOrder?.id) {
+      return;
+    }
+
+    const currentStatus = normalizeOrderStatus(selectedOrder.status);
+    if (currentStatus === "delivered" || currentStatus === "cancelled") {
+      return;
+    }
+
+    const orderId = selectedOrder.id;
+    let cancelled = false;
+
+    const intervalId = window.setInterval(async () => {
+      try {
+        const authToken = await token();
+        if (!authToken || cancelled) return;
+
+        const latest = await apiRequest<Order>(
+          `/api/orders/${encodeURIComponent(orderId)}`,
+          { token: authToken },
+        );
+
+        if (!cancelled) {
+          setSelectedOrder(latest);
+        }
+      } catch {
+        // Keep existing order view if a background poll fails
+      }
+    }, 10000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [isLoaded, isSignedIn, activeTab, selectedOrder?.id, selectedOrder?.status, token]);
 
   const filteredRestaurants = useMemo(() => {
     const query = search.toLowerCase().trim();
@@ -1538,27 +1622,105 @@ export default function AppShell() {
                       </div>
                     </div>
 
-                    {selectedOrder.status_history?.length ? (
-                      <div className="timeline">
-                        <h3>Order timeline</h3>
-                        {selectedOrder.status_history.map((entry, index) => (
-                          <div className="timeline-item" key={index}>
-                            <span className="timeline-dot" />
-                            <div>
-                              <strong>{prettyStatus(entry.status)}</strong>
-                              <p>
-                                {entry.created_at
-                                  ? new Date(entry.created_at).toLocaleString()
-                                  : ""}
-                              </p>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
+                    <div className="timeline">
+                    <h3>Order progress</h3>
+                    {selectedOrder.estimated_delivery_minutes ? (
+                      <p
+                        className="restaurant-meta"
+                        style={{ marginTop: "-0.25rem", marginBottom: "0.75rem" }}
+                      >
+                        Estimated delivery: {selectedOrder.estimated_delivery_minutes} min
+                      </p>
                     ) : null}
 
-                    {["pending", "confirmed"].includes(
-                      (selectedOrder.status || "").toLowerCase(),
+                    {normalizeOrderStatus(selectedOrder.status) === "cancelled" ? (
+                      <div
+                        style={{
+                          padding: "0.85rem 1rem",
+                          borderRadius: "12px",
+                          backgroundColor: "#fdece8",
+                          border: "1px solid #f5c2b8",
+                          color: "#9a2c1d",
+                          marginBottom: "1rem",
+                          fontWeight: 500,
+                        }}
+                      >
+                        Cancelled — this order will not be fulfilled.
+                      </div>
+                    ) : (
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))",
+                          gap: "0.5rem",
+                          marginBottom: "1.25rem",
+                        }}
+                      >
+                        {ORDER_PROGRESSION_STEPS.map((stepKey, idx) => {
+                          const currentIndex = ORDER_PROGRESSION_STEPS.indexOf(
+                            normalizeOrderStatus(selectedOrder.status) as (typeof ORDER_PROGRESSION_STEPS)[number],
+                          );
+                          const isCompleted = currentIndex !== -1 && idx < currentIndex;
+                          const isCurrent = idx === currentIndex;
+
+                          return (
+                            <div
+                              key={stepKey}
+                              style={{
+                                padding: "0.55rem 0.65rem",
+                                borderRadius: "10px",
+                                fontSize: "0.8rem",
+                                textAlign: "center",
+                                border: isCurrent
+                                  ? "1px solid #f97316"
+                                  : isCompleted
+                                    ? "1px solid #f2c9a0"
+                                    : "1px solid #e6d8c8",
+                                backgroundColor: isCurrent
+                                  ? "#fff1e4"
+                                  : isCompleted
+                                    ? "#fffaf3"
+                                    : "#faf8f5",
+                                color: isCurrent
+                                  ? "#c2410c"
+                                  : isCompleted
+                                    ? "#7c3f00"
+                                    : "#8a7563",
+                                fontWeight: isCurrent ? 700 : isCompleted ? 600 : 400,
+                              }}
+                            >
+                              {isCompleted ? "✓ " : ""}
+                              {prettyStatus(stepKey)}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {selectedOrder.status_history?.length ? (
+                      <>
+                        <h3>Order timeline</h3>
+                        {selectedOrder.status_history.map((entry, index) => {
+                          const statusValue = entry.new_status ?? entry.status;
+                          return (
+                            <div
+                              className="timeline-item"
+                              key={`${statusValue || "entry"}-${entry.created_at || index}`}
+                            >
+                              <span className="timeline-dot" />
+                              <div>
+                                <strong>{prettyStatus(statusValue)}</strong>
+                                <p>{formatOrderTimestamp(entry.created_at)}</p>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </>
+                    ) : null}
+                  </div>
+
+                    {["placed", "pending", "confirmed"].includes(
+                    normalizeOrderStatus(selectedOrder.status),
                     ) && (
                       <button
                         className="button button-danger"

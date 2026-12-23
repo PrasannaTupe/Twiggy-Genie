@@ -3,16 +3,28 @@ import math
 from typing import Any
 
 from fastapi import HTTPException
+from postgrest.exceptions import APIError
 
 from app.repositories import order_repository
 from app.repositories.cart_repository import get_cart_items
 from app.repositories.dish_repository import get_dish_by_id
 from app.repositories.order_repository import place_order_rpc
-from app.repositories.restaurant_repository import get_restaurant_by_id
+from app.repositories.restaurant_repository import (
+    get_restaurant_by_id,
+    list_restaurant_coordinates,
+)
 from app.repositories.user_repository import get_user_profile
 from app.services.cart_service import get_user_cart
 from app.services.dietary_service import get_dish_restriction_reasons
-from postgrest.exceptions import APIError
+
+
+# Fixed demo delivery destination: central Pune.
+DEMO_DELIVERY_LAT = 18.5204
+DEMO_DELIVERY_LNG = 73.8567
+
+MIN_DELIVERY_SECONDS = 5 * 60
+MAX_DELIVERY_SECONDS = 15 * 60
+
 
 def _haversine_km(
     lat1: float,
@@ -35,46 +47,80 @@ def _haversine_km(
         * math.sin(delta_lng / 2) ** 2
     )
 
-    return 2 * earth_radius_km * math.asin(math.sqrt(value))
+    return 2 * earth_radius_km * math.asin(
+        math.sqrt(min(1.0, max(0.0, value)))
+    )
 
 
 def _estimate_delivery_seconds(
     restaurant: dict[str, Any],
-    delivery_lat: float | None,
-    delivery_lng: float | None,
+    all_restaurants: list[dict[str, Any]],
 ) -> int:
     """
-    Estimate travel time without claiming live routing or traffic data.
+    Estimate delivery duration using the restaurant's distance rank.
 
-    Uses a conservative assumed urban speed and a small handling buffer.
-    Falls back to 15 minutes if coordinates are unavailable.
+    All restaurants with valid coordinates receive a duration distributed
+    between 5 and 15 minutes. Equal distances are resolved by restaurant ID.
     """
-    restaurant_lat = restaurant.get("lat")
-    restaurant_lng = restaurant.get("lng")
+    distances: list[tuple[str, float]] = []
 
-    if (
-        delivery_lat is None
-        or delivery_lng is None
-        or restaurant_lat is None
-        or restaurant_lng is None
-    ):
-        return 15 * 60
+    for item in all_restaurants:
+        lat = item.get("lat")
+        lng = item.get("lng")
+        restaurant_id = item.get("id")
 
-    distance_km = _haversine_km(
-        float(restaurant_lat),
-        float(restaurant_lng),
-        float(delivery_lat),
-        float(delivery_lng),
-    )
+        if lat is None or lng is None or not restaurant_id:
+            continue
 
-    assumed_speed_kmh = 20.0
-    handling_buffer_seconds = 5 * 60
+        try:
+            lat = float(lat)
+            lng = float(lng)
+        except (TypeError, ValueError):
+            continue
 
-    travel_seconds = (distance_km / assumed_speed_kmh) * 3600
+        if (
+            not math.isfinite(lat)
+            or not math.isfinite(lng)
+            or not -90 <= lat <= 90
+            or not -180 <= lng <= 180
+        ):
+            continue
 
-    return max(
-        5 * 60,
-        math.ceil(travel_seconds + handling_buffer_seconds),
+        distance = _haversine_km(
+            lat,
+            lng,
+            DEMO_DELIVERY_LAT,
+            DEMO_DELIVERY_LNG,
+        )
+
+        distances.append((str(restaurant_id), distance))
+
+    current_restaurant_id = str(restaurant.get("id", ""))
+
+    if not distances or not current_restaurant_id:
+        return 10 * 60
+
+    # Sort by distance; restaurant ID breaks exact-distance ties.
+    distances.sort(key=lambda item: (item[1], item[0]))
+
+    restaurant_ids = [item[0] for item in distances]
+
+    if current_restaurant_id not in restaurant_ids:
+        return 10 * 60
+
+    count = len(distances)
+
+    if count == 1:
+        return 10 * 60
+
+    rank = restaurant_ids.index(current_restaurant_id)
+
+    # Distribute restaurant ranks across the 5–15 minute range.
+    fraction = rank / (count - 1)
+
+    return round(
+        MIN_DELIVERY_SECONDS
+        + fraction * (MAX_DELIVERY_SECONDS - MIN_DELIVERY_SECONDS)
     )
 
 
@@ -102,6 +148,7 @@ def checkout_user_cart(
 
     profile = get_user_profile(user_id)
 
+    # Preserve the address entered by the customer.
     address = delivery_address or profile.get("delivery_address")
 
     if not address:
@@ -110,30 +157,9 @@ def checkout_user_cart(
             detail="A delivery address is required.",
         )
 
-    if (delivery_lat is None) != (delivery_lng is None):
-        raise HTTPException(
-            status_code=422,
-            detail="Both delivery latitude and longitude must be provided together.",
-        )
-
-    if delivery_lat is not None and delivery_lng is not None:
-        latitude = delivery_lat
-        longitude = delivery_lng
-    else:
-        latitude = profile.get("delivery_lat")
-        longitude = profile.get("delivery_lng")
-
-    if (latitude is None) != (longitude is None):
-        raise HTTPException(
-            status_code=422,
-            detail="Saved delivery coordinates are incomplete. Please update your profile.",
-        )
-
-    if (latitude is None) != (longitude is None):
-        raise HTTPException(
-            status_code=422,
-            detail="Both delivery latitude and longitude must be provided together.",
-        )
+    # Demo simulation always uses the fixed Pune destination.
+    latitude = DEMO_DELIVERY_LAT
+    longitude = DEMO_DELIVERY_LNG
 
     cart = get_user_cart(user_id)
 
@@ -155,7 +181,7 @@ def checkout_user_cart(
 
     max_prep_minutes = 1
 
-    # Revalidate dishes for a useful pre-checkout error.
+    # Revalidate dishes before checkout.
     # The SQL transaction repeats the authoritative checks.
     for item in cart_items:
         dish = get_dish_by_id(item["dish_id"])
@@ -172,7 +198,10 @@ def checkout_user_cart(
             raise HTTPException(
                 status_code=422,
                 detail={
-                    "message": f"{dish['name']} does not meet your dietary requirements.",
+                    "message": (
+                        f"{dish['name']} does not meet your "
+                        "dietary requirements."
+                    ),
                     "reasons": reasons,
                 },
             )
@@ -184,10 +213,12 @@ def checkout_user_cart(
 
     prep_seconds = max(60, max_prep_minutes * 60)
 
+    # Calculate delivery duration using the complete restaurant dataset.
+    all_restaurants = list_restaurant_coordinates()
+
     delivery_seconds = _estimate_delivery_seconds(
         restaurant=restaurant,
-        delivery_lat=latitude,
-        delivery_lng=longitude,
+        all_restaurants=all_restaurants,
     )
 
     try:
@@ -201,6 +232,7 @@ def checkout_user_cart(
             prep_seconds=prep_seconds,
             delivery_seconds=delivery_seconds,
         )
+
     except APIError as exc:
         error_data = exc.args[0] if exc.args else None
 
@@ -225,7 +257,7 @@ def checkout_user_cart(
                 detail=detail,
             ) from exc
 
-    raise
+        raise exc
 
     return {
         "order_id": result["order_id"],
