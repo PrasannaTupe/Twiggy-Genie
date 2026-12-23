@@ -1,4 +1,3 @@
-
 import json
 import logging
 from typing import Any
@@ -10,6 +9,7 @@ from app.services.ai_gateway import (
     AIGatewayError,
     call_ai,
 )
+from app.services.tool_registry import get_tool_catalogue
 
 
 logger = logging.getLogger(__name__)
@@ -28,18 +28,36 @@ async def interpret_message(
 
     conversation_history contains previous messages in OpenAI format.
     The current user message is appended here.
+
+    The available backend tools are supplied dynamically from the
+    registered tool catalogue.
     """
     user_message = user_message.strip()
 
     if not user_message:
         raise ValueError("User message cannot be empty.")
 
-    messages = list(conversation_history or [])
+    tool_catalogue = get_tool_catalogue()
 
-    messages.append({
-        "role": "user",
-        "content": user_message,
-    })
+    tool_context = (
+        "Available backend tools and their argument contracts:\n"
+        f"{json.dumps(tool_catalogue, ensure_ascii=False)}\n\n"
+        "You may select only a tool listed above. "
+        "Follow its argument schema exactly. "
+        "Never invent tools or argument fields."
+    )
+
+    messages = [
+        {
+            "role": "system",
+            "content": tool_context,
+        },
+        *(conversation_history or []),
+        {
+            "role": "user",
+            "content": user_message,
+        },
+    ]
 
     try:
         completion = await call_ai(
@@ -55,7 +73,6 @@ async def interpret_message(
 
     try:
         raw_result = json.loads(completion.content)
-
         result = InterpretationResult.model_validate(raw_result)
 
         return result
