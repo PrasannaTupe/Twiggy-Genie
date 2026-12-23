@@ -16,7 +16,10 @@ def get_user_order(
         order_repository.advance_order(order_id, user_id)
     except Exception as exc:
         if "order not found" in str(exc).lower():
-            raise HTTPException(status_code=404, detail="Order not found.") from exc
+            raise HTTPException(
+                status_code=404,
+                detail="Order not found.",
+            ) from exc
         raise
 
     order = order_repository.get_order(order_id, user_id)
@@ -52,7 +55,10 @@ def cancel_user_order(
         message = str(exc).lower()
 
         if "order not found" in message:
-            raise HTTPException(status_code=404, detail="Order not found.") from exc
+            raise HTTPException(
+                status_code=404,
+                detail="Order not found.",
+            ) from exc
 
         if "can no longer be cancelled" in message:
             raise HTTPException(

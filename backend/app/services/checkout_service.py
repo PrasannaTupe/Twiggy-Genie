@@ -1,16 +1,81 @@
 
-import random
-from decimal import Decimal
+import math
 from typing import Any
 
 from fastapi import HTTPException
 
+from app.repositories import order_repository
+from app.repositories.cart_repository import get_cart_items
 from app.repositories.dish_repository import get_dish_by_id
 from app.repositories.order_repository import place_order_rpc
 from app.repositories.restaurant_repository import get_restaurant_by_id
 from app.repositories.user_repository import get_user_profile
 from app.services.cart_service import get_user_cart
 from app.services.dietary_service import get_dish_restriction_reasons
+
+
+def _haversine_km(
+    lat1: float,
+    lng1: float,
+    lat2: float,
+    lng2: float,
+) -> float:
+    """Calculate straight-line distance between two coordinates."""
+    earth_radius_km = 6371.0
+
+    lat1_rad = math.radians(lat1)
+    lat2_rad = math.radians(lat2)
+    delta_lat = math.radians(lat2 - lat1)
+    delta_lng = math.radians(lng2 - lng1)
+
+    value = (
+        math.sin(delta_lat / 2) ** 2
+        + math.cos(lat1_rad)
+        * math.cos(lat2_rad)
+        * math.sin(delta_lng / 2) ** 2
+    )
+
+    return 2 * earth_radius_km * math.asin(math.sqrt(value))
+
+
+def _estimate_delivery_seconds(
+    restaurant: dict[str, Any],
+    delivery_lat: float | None,
+    delivery_lng: float | None,
+) -> int:
+    """
+    Estimate travel time without claiming live routing or traffic data.
+
+    Uses a conservative assumed urban speed and a small handling buffer.
+    Falls back to 15 minutes if coordinates are unavailable.
+    """
+    restaurant_lat = restaurant.get("lat")
+    restaurant_lng = restaurant.get("lng")
+
+    if (
+        delivery_lat is None
+        or delivery_lng is None
+        or restaurant_lat is None
+        or restaurant_lng is None
+    ):
+        return 15 * 60
+
+    distance_km = _haversine_km(
+        float(restaurant_lat),
+        float(restaurant_lng),
+        float(delivery_lat),
+        float(delivery_lng),
+    )
+
+    assumed_speed_kmh = 20.0
+    handling_buffer_seconds = 5 * 60
+
+    travel_seconds = (distance_km / assumed_speed_kmh) * 3600
+
+    return max(
+        5 * 60,
+        math.ceil(travel_seconds + handling_buffer_seconds),
+    )
 
 
 def checkout_user_cart(
@@ -21,6 +86,20 @@ def checkout_user_cart(
     idempotency_key: str,
 ) -> dict[str, Any]:
     """Validate and atomically place the authenticated user's active cart."""
+
+    # A retry must work even after the original checkout consumed the cart.
+    existing_order = order_repository.get_order_by_idempotency_key(
+        user_id=user_id,
+        idempotency_key=idempotency_key,
+    )
+
+    if existing_order:
+        return {
+            "order_id": existing_order["id"],
+            "reused": True,
+            "message": "Your existing order was returned.",
+        }
+
     profile = get_user_profile(user_id)
 
     address = delivery_address or profile.get("delivery_address")
@@ -28,17 +107,27 @@ def checkout_user_cart(
     if not address:
         raise HTTPException(
             status_code=422,
-            detail="A delivery address is required. Add one to your profile or checkout request.",
+            detail="A delivery address is required.",
         )
 
-    latitude = delivery_lat
-    longitude = delivery_lng
+    if (delivery_lat is None) != (delivery_lng is None):
+        raise HTTPException(
+            status_code=422,
+            detail="Both delivery latitude and longitude must be provided together.",
+        )
 
-    if latitude is None:
+    if delivery_lat is not None and delivery_lng is not None:
+        latitude = delivery_lat
+        longitude = delivery_lng
+    else:
         latitude = profile.get("delivery_lat")
-
-    if longitude is None:
         longitude = profile.get("delivery_lng")
+
+    if (latitude is None) != (longitude is None):
+        raise HTTPException(
+            status_code=422,
+            detail="Saved delivery coordinates are incomplete. Please update your profile.",
+        )
 
     if (latitude is None) != (longitude is None):
         raise HTTPException(
@@ -59,20 +148,22 @@ def checkout_user_cart(
     if not restaurant.get("is_open", False):
         raise HTTPException(status_code=409, detail="This restaurant is closed.")
 
-    # Revalidate every item at checkout. Do not rely on earlier cart checks.
-    for item in cart["items"]:
+    cart_items = get_cart_items(cart["id"])
+
+    if not cart_items:
+        raise HTTPException(status_code=409, detail="Your cart is empty.")
+
+    max_prep_minutes = 1
+
+    # Revalidate dishes for a useful pre-checkout error.
+    # The SQL transaction repeats the authoritative checks.
+    for item in cart_items:
         dish = get_dish_by_id(item["dish_id"])
 
-        if not dish:
+        if not dish or not dish.get("is_available", False):
             raise HTTPException(
                 status_code=409,
                 detail=f"Dish {item['dish_id']} is no longer available.",
-            )
-
-        if not dish.get("is_available", False):
-            raise HTTPException(
-                status_code=409,
-                detail=f"{dish['name']} is currently unavailable.",
             )
 
         reasons = get_dish_restriction_reasons(dish, profile)
@@ -86,9 +177,18 @@ def checkout_user_cart(
                 },
             )
 
-    # Randomize once. These exact values are persisted by the SQL function.
-    prep_seconds = random.randint(75, 105)
-    delivery_seconds = random.randint(60, 90)
+        max_prep_minutes = max(
+            max_prep_minutes,
+            int(dish.get("prep_minutes") or 1),
+        )
+
+    prep_seconds = max(60, max_prep_minutes * 60)
+
+    delivery_seconds = _estimate_delivery_seconds(
+        restaurant=restaurant,
+        delivery_lat=latitude,
+        delivery_lng=longitude,
+    )
 
     result = place_order_rpc(
         user_id=user_id,

@@ -51,7 +51,7 @@ def get_active_cart(
         .execute()
     )
 
-    return response.data
+    return response.data if response is not None else None
 
 
 def create_active_cart(
@@ -93,7 +93,7 @@ def get_cart_by_id(
         .execute()
     )
 
-    return response.data
+    return response.data if response is not None else None
 
 
 def get_cart_items(
@@ -131,7 +131,7 @@ def get_cart_item(
         .execute()
     )
 
-    return response.data
+    return response.data if response is not None else None
 
 
 

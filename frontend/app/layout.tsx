@@ -1,8 +1,7 @@
-
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
-import "./globals.css";
 import { ClerkProvider } from "@clerk/nextjs";
+import "./globals.css";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -15,8 +14,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Twiggy Genie",
-  description: "Order food through any AI assistant.",
+  title: "Twiggy Genie | Food, your way",
+  description:
+    "Discover restaurants, build your cart and order food with Twiggy Genie.",
 };
 
 export default function RootLayout({
@@ -26,13 +26,8 @@ export default function RootLayout({
 }>) {
   return (
     <ClerkProvider>
-      <html
-        lang="en"
-        className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-      >
-        <body className="min-h-full flex flex-col">
-          {children}
-        </body>
+      <html lang="en" className={`${geistSans.variable} ${geistMono.variable}`}>
+        <body>{children}</body>
       </html>
     </ClerkProvider>
   );

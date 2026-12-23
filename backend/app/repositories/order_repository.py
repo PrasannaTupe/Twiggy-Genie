@@ -36,6 +36,27 @@ def place_order_rpc(
         },
     ).execute()
 
+    if not isinstance(response.data, dict):
+        raise RuntimeError("Order placement returned an invalid response.")
+
+    return response.data
+
+
+def get_order_by_idempotency_key(
+    user_id: str,
+    idempotency_key: str,
+    client: Client | None = None,
+) -> dict[str, Any] | None:
+    response = (
+        _db(client)
+        .table("orders")
+        .select("id,status")
+        .eq("user_id", user_id)
+        .eq("idempotency_key", idempotency_key)
+        .maybe_single()
+        .execute()
+    )
+
     return response.data
 
 
@@ -53,6 +74,11 @@ def advance_order(
     ).execute()
 
     return response.data
+
+
+def advance_due_orders(client: Client | None = None) -> int:
+    response = _db(client).rpc("advance_due_orders", {}).execute()
+    return int(response.data or 0)
 
 
 def cancel_order_rpc(
@@ -76,9 +102,10 @@ def get_order(
     user_id: str,
     client: Client | None = None,
 ) -> dict[str, Any] | None:
+    db = _db(client)
+
     response = (
-        _db(client)
-        .table("orders")
+        db.table("orders")
         .select("*")
         .eq("id", str(order_id))
         .eq("user_id", user_id)
@@ -92,16 +119,15 @@ def get_order(
     order = response.data
 
     items_response = (
-        _db(client)
-        .table("order_items")
+        db.table("order_items")
         .select("*")
         .eq("order_id", str(order_id))
+        .order("created_at")
         .execute()
     )
 
     history_response = (
-        _db(client)
-        .table("order_status_history")
+        db.table("order_status_history")
         .select("*")
         .eq("order_id", str(order_id))
         .order("created_at")

@@ -1,0 +1,1509 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  SignInButton,
+  SignUpButton,
+  UserButton,
+  useAuth,
+} from "@clerk/nextjs";
+import { apiRequest } from "@/lib/api";
+
+type Restaurant = {
+  id: string;
+  name: string;
+  city?: string;
+  cuisine?: string;
+  description?: string;
+  rating?: number;
+  price_band?: string;
+  is_open?: boolean;
+};
+
+type Dish = {
+  id: string;
+  restaurant_id?: string;
+  name: string;
+  veg_type?: string;
+  jain_friendly?: boolean;
+  spice_level?: number;
+  price?: number | string;
+  rating?: number;
+  prep_minutes?: number;
+  is_available?: boolean;
+  allergen_data_status?: string;
+};
+
+type CartItem = {
+  id: string;
+  dish_id: string;
+  dish_name: string;
+  quantity: number;
+  unit_price: number | string;
+  line_total: number | string;
+};
+
+type Cart = {
+  id: string;
+  restaurant_id: string;
+  restaurant_name?: string;
+  status?: string;
+  version?: number;
+  items: CartItem[];
+  subtotal: number | string;
+};
+
+type Order = {
+  id: string;
+  status?: string;
+  restaurant_id?: string;
+  subtotal?: number | string;
+  total_amount?: number | string;
+  delivery_address?: string;
+  created_at?: string;
+  items?: CartItem[];
+  status_history?: Array<{
+    status?: string;
+    created_at?: string;
+  }>;
+};
+
+type Profile = {
+  dietary_preferences?: string[];
+  allergens?: string[];
+  city?: string | null;
+  budget_min?: number | null;
+  budget_max?: number | null;
+  delivery_address?: string | null;
+  delivery_lat?: number | null;
+  delivery_lng?: number | null;
+  additional_preferences?: Record<string, unknown> | null;
+};
+
+type Tab = "discover" | "cart" | "orders" | "profile" | "genie";
+
+function asArray<T>(value: unknown): T[] {
+  if (Array.isArray(value)) return value as T[];
+
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+
+    for (const key of [
+      "items",
+      "results",
+      "data",
+      "restaurants",
+      "dishes",
+      "orders",
+    ]) {
+      if (Array.isArray(record[key])) return record[key] as T[];
+    }
+  }
+
+  return [];
+}
+
+function money(value: number | string | null | undefined) {
+  const amount = Number(value ?? 0);
+
+  if (!Number.isFinite(amount)) return "₹0";
+
+  return new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 0,
+  }).format(amount);
+}
+
+function prettyStatus(value?: string) {
+  if (!value) return "Unknown";
+
+  return value
+    .replaceAll("_", " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : "Something went wrong.";
+}
+
+function splitValues(value: string) {
+  return value
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function RestaurantVisual({ index }: { index: number }) {
+  const visuals = [
+    { emoji: "🍛", className: "food-visual-orange" },
+    { emoji: "🥘", className: "food-visual-yellow" },
+    { emoji: "🍜", className: "food-visual-pink" },
+    { emoji: "🥗", className: "food-visual-green" },
+    { emoji: "🍕", className: "food-visual-purple" },
+    { emoji: "🍱", className: "food-visual-blue" },
+  ];
+
+  const visual = visuals[index % visuals.length];
+
+  return (
+    <div className={`restaurant-visual ${visual.className}`}>
+      <span>{visual.emoji}</span>
+      <span className="visual-sparkle">✦</span>
+    </div>
+  );
+}
+
+export default function AppShell() {
+  const { isLoaded, isSignedIn, getToken } = useAuth();
+
+  const [activeTab, setActiveTab] = useState<Tab>("discover");
+  const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
+  const [dishes, setDishes] = useState<Dish[]>([]);
+  const [selectedRestaurant, setSelectedRestaurant] =
+    useState<Restaurant | null>(null);
+
+  const [cart, setCart] = useState<Cart | null>(null);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [profile, setProfile] = useState<Profile>({});
+
+  const [search, setSearch] = useState("");
+  const [cityFilter, setCityFilter] = useState("");
+  const [cuisineFilter, setCuisineFilter] = useState("");
+  const [vegFilter, setVegFilter] = useState("all");
+
+  const [loading, setLoading] = useState(false);
+  const [pageError, setPageError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const [dietaryInput, setDietaryInput] = useState("");
+  const [allergenInput, setAllergenInput] = useState("");
+  const [additionalInput, setAdditionalInput] = useState("");
+  const [profileCity, setProfileCity] = useState("");
+  const [profileAddress, setProfileAddress] = useState("");
+  const [budgetMin, setBudgetMin] = useState("");
+  const [budgetMax, setBudgetMax] = useState("");
+
+  const [checkoutAddress, setCheckoutAddress] = useState("");
+  const [orderBusy, setOrderBusy] = useState(false);
+
+  const token = useCallback(async () => {
+    if (!isSignedIn) return null;
+    return getToken();
+  }, [getToken, isSignedIn]);
+
+  const loadRestaurants = useCallback(async () => {
+    const data = await apiRequest<unknown>("/api/restaurants");
+    setRestaurants(asArray<Restaurant>(data));
+  }, []);
+
+  const loadCart = useCallback(async () => {
+    const authToken = await token();
+    if (!authToken) return;
+
+    const data = await apiRequest<Cart | null>("/api/cart", {
+      token: authToken,
+    });
+
+    setCart(data);
+  }, [token]);
+
+  const loadOrders = useCallback(async () => {
+    const authToken = await token();
+    if (!authToken) return;
+
+    const data = await apiRequest<unknown>("/api/orders", {
+      token: authToken,
+    });
+
+    setOrders(asArray<Order>(data));
+  }, [token]);
+
+  const loadProfile = useCallback(async () => {
+    const authToken = await token();
+    if (!authToken) return;
+
+    const data = await apiRequest<Profile | { profile?: Profile }>(
+      "/api/users/me/profile",
+      { token: authToken },
+    );
+
+    const result =
+      data && "profile" in data && data.profile ? data.profile : data;
+
+    const safeProfile = (result || {}) as Profile;
+
+    setProfile(safeProfile);
+    setDietaryInput((safeProfile.dietary_preferences || []).join(", "));
+    setAllergenInput((safeProfile.allergens || []).join(", "));
+
+    const extraNotes = safeProfile.additional_preferences?.notes;
+    setAdditionalInput(
+      Array.isArray(extraNotes)
+        ? extraNotes.join(", ")
+        : typeof extraNotes === "string"
+          ? extraNotes
+          : "",
+    );
+    setProfileCity(safeProfile.city || "");
+    setProfileAddress(safeProfile.delivery_address || "");
+    setCheckoutAddress((prev) => prev || safeProfile.delivery_address || "");
+    setBudgetMin(
+      safeProfile.budget_min === null || safeProfile.budget_min === undefined
+        ? ""
+        : String(safeProfile.budget_min),
+    );
+    setBudgetMax(
+      safeProfile.budget_max === null || safeProfile.budget_max === undefined
+        ? ""
+        : String(safeProfile.budget_max),
+    );
+  }, [token]);
+
+  const refreshUserData = useCallback(async () => {
+    if (!isSignedIn) {
+      setCart(null);
+      setOrders([]);
+      return;
+    }
+
+    await Promise.all([loadCart(), loadOrders(), loadProfile()]);
+  }, [isSignedIn, loadCart, loadOrders, loadProfile]);
+
+  useEffect(() => {
+    loadRestaurants().catch((error) => setPageError(errorMessage(error)));
+  }, [loadRestaurants]);
+
+  useEffect(() => {
+    if (!isLoaded || !isSignedIn) return;
+
+    refreshUserData().catch((error) => setPageError(errorMessage(error)));
+  }, [isLoaded, isSignedIn, refreshUserData]);
+
+  const filteredRestaurants = useMemo(() => {
+    const query = search.toLowerCase().trim();
+
+    return restaurants.filter((restaurant) => {
+      const matchesSearch =
+        !query ||
+        restaurant.name?.toLowerCase().includes(query) ||
+        restaurant.cuisine?.toLowerCase().includes(query) ||
+        restaurant.city?.toLowerCase().includes(query);
+
+      const matchesCity =
+        !cityFilter ||
+        restaurant.city?.toLowerCase().includes(cityFilter.toLowerCase());
+
+      const matchesCuisine =
+        !cuisineFilter ||
+        restaurant.cuisine?.toLowerCase().includes(cuisineFilter.toLowerCase());
+
+      return matchesSearch && matchesCity && matchesCuisine;
+    });
+  }, [restaurants, search, cityFilter, cuisineFilter]);
+
+  const filteredDishes = useMemo(() => {
+    return dishes.filter((dish) => {
+      if (vegFilter === "all") return true;
+      return dish.veg_type?.toLowerCase() === vegFilter;
+    });
+  }, [dishes, vegFilter]);
+
+  const cartCount =
+    cart?.items?.reduce((total, item) => total + Number(item.quantity || 0), 0) ||
+    0;
+
+  async function openRestaurant(restaurant: Restaurant) {
+    setSelectedRestaurant(restaurant);
+    setDishes([]);
+    setVegFilter("all");
+    setPageError("");
+    setLoading(true);
+
+    try {
+      const data = await apiRequest<unknown>(
+        `/api/restaurants/${encodeURIComponent(restaurant.id)}/menu`,
+      );
+
+      setDishes(asArray<Dish>(data));
+    } catch (error) {
+      setPageError(errorMessage(error));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function addToCart(dish: Dish) {
+    if (!isSignedIn) {
+      setPageError("Please sign in before adding items to your cart.");
+      return;
+    }
+
+    setLoading(true);
+    setPageError("");
+    setNotice("");
+
+    try {
+      const authToken = await token();
+
+      const result = await apiRequest<Cart>("/api/cart/items", {
+        method: "POST",
+        token: authToken,
+        body: { dish_id: dish.id, quantity: 1 },
+      });
+
+      setCart(result);
+      setNotice(`${dish.name} added to your cart.`);
+    } catch (error) {
+      setPageError(errorMessage(error));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function updateCartItem(item: CartItem, quantity: number) {
+    if (!isSignedIn || !item.id) return;
+
+    setLoading(true);
+    setPageError("");
+
+    try {
+      const authToken = await token();
+
+      if (quantity <= 0) {
+        const result = await apiRequest<Cart>(
+          `/api/cart/items/${encodeURIComponent(item.id)}`,
+          { method: "DELETE", token: authToken },
+        );
+        setCart(result);
+      } else {
+        const result = await apiRequest<Cart>(
+          `/api/cart/items/${encodeURIComponent(item.id)}`,
+          {
+            method: "PATCH",
+            token: authToken,
+            body: { quantity },
+          },
+        );
+        setCart(result);
+      }
+    } catch (error) {
+      setPageError(errorMessage(error));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function clearCart() {
+    if (!isSignedIn) return;
+
+    setLoading(true);
+    setPageError("");
+
+    try {
+      const authToken = await token();
+
+      const result = await apiRequest<Cart>("/api/cart", {
+        method: "DELETE",
+        token: authToken,
+      });
+
+      setCart(result);
+      setNotice("Your cart has been cleared.");
+    } catch (error) {
+      setPageError(errorMessage(error));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function checkout() {
+    if (!isSignedIn) {
+      setPageError("Please sign in before checking out.");
+      return;
+    }
+
+    const addressToUse = (
+      checkoutAddress.trim() ||
+      profile.delivery_address?.trim() ||
+      ""
+    );
+
+    if (!addressToUse) {
+      setPageError("Please enter your delivery address.");
+      return;
+    }
+
+    setOrderBusy(true);
+    setPageError("");
+    setNotice("");
+
+    try {
+      const authToken = await token();
+
+      const result = await apiRequest<{ order_id: string; message?: string }>(
+        "/api/orders/checkout",
+        {
+          method: "POST",
+          token: authToken,
+          body: {
+            delivery_address: addressToUse,
+            idempotency_key: crypto.randomUUID(),
+          },
+        },
+      );
+
+      setNotice(result.message || "Your order has been placed!");
+      setCheckoutAddress(profile.delivery_address || "");
+      await Promise.all([loadCart(), loadOrders()]);
+      setActiveTab("orders");
+    } catch (error) {
+      setPageError(errorMessage(error));
+    } finally {
+      setOrderBusy(false);
+    }
+  }
+
+  async function openOrder(order: Order) {
+    setPageError("");
+
+    try {
+      const authToken = await token();
+
+      const result = await apiRequest<Order>(
+        `/api/orders/${encodeURIComponent(order.id)}`,
+        { token: authToken },
+      );
+
+      setSelectedOrder(result);
+    } catch (error) {
+      setPageError(errorMessage(error));
+    }
+  }
+
+  async function cancelOrder(order: Order) {
+    if (!isSignedIn) return;
+
+    const confirmed = window.confirm(
+      "Are you sure you want to cancel this order?",
+    );
+
+    if (!confirmed) return;
+
+    setLoading(true);
+    setPageError("");
+
+    try {
+      const authToken = await token();
+
+      await apiRequest(`/api/orders/${encodeURIComponent(order.id)}/cancel`, {
+        method: "POST",
+        token: authToken,
+      });
+
+      setNotice("Cancellation request completed.");
+      setSelectedOrder(null);
+      await loadOrders();
+    } catch (error) {
+      setPageError(errorMessage(error));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function saveProfile() {
+    if (!isSignedIn) return;
+
+    const trimmedMin = budgetMin.trim();
+    const trimmedMax = budgetMax.trim();
+    const parsedMin = trimmedMin === "" ? null : Number(trimmedMin);
+    const parsedMax = trimmedMax === "" ? null : Number(trimmedMax);
+
+    if (
+      (parsedMin !== null && (!Number.isFinite(parsedMin) || parsedMin < 0)) ||
+      (parsedMax !== null && (!Number.isFinite(parsedMax) || parsedMax < 0))
+    ) {
+      setPageError("Budget values must be valid numbers greater than or equal to 0.");
+      return;
+    }
+
+    if (parsedMin !== null && parsedMax !== null && parsedMin > parsedMax) {
+      setPageError("Minimum budget cannot be greater than maximum budget.");
+      return;
+    }
+
+    setLoading(true);
+    setPageError("");
+    setNotice("");
+
+    try {
+      const authToken = await token();
+
+      const existingAdditional =
+        profile.additional_preferences &&
+        typeof profile.additional_preferences === "object" &&
+        !Array.isArray(profile.additional_preferences)
+          ? profile.additional_preferences
+          : {};
+
+      const notes = splitValues(additionalInput);
+      const nextAdditional: Record<string, unknown> = {
+        ...existingAdditional,
+      };
+      if (notes.length > 0) {
+        nextAdditional.notes = notes;
+      } else {
+        delete nextAdditional.notes;
+      }
+
+      const payload: Profile = {
+        dietary_preferences: splitValues(dietaryInput),
+        allergens: splitValues(allergenInput),
+        city: profileCity.trim() || null,
+        delivery_address: profileAddress.trim() || null,
+        budget_min: parsedMin,
+        budget_max: parsedMax,
+        delivery_lat: profile.delivery_lat ?? null,
+        delivery_lng: profile.delivery_lng ?? null,
+        additional_preferences: nextAdditional,
+      };
+
+      const updated = await apiRequest<Profile>("/api/users/me/profile", {
+        method: "PATCH",
+        token: authToken,
+        body: payload,
+      });
+
+      setProfile(updated);
+      if (updated.delivery_address && !checkoutAddress.trim()) {
+        setCheckoutAddress(updated.delivery_address);
+      }
+      setNotice("Your profile has been saved.");
+    } catch (error) {
+      setPageError(errorMessage(error));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function showTab(tab: Tab) {
+    setActiveTab(tab);
+    setPageError("");
+    setNotice("");
+    setSelectedOrder(null);
+    setSelectedRestaurant(null);
+  }
+
+  const pageTitle = {
+    discover: selectedRestaurant ? selectedRestaurant.name : "Discover food",
+    cart: "Your cart",
+    orders: selectedOrder ? "Order details" : "Your orders",
+    profile: "Your profile",
+    genie: "Meet your Genie",
+  }[activeTab];
+
+  return (
+    <main className="app-root">
+      <header className="topbar">
+        <button
+          className="brand"
+          onClick={() => showTab("discover")}
+          aria-label="Twiggy Genie home"
+        >
+          <span className="brand-mark">T</span>
+          <span className="brand-name">
+            twiggy<span>genie</span>
+          </span>
+        </button>
+
+        <nav className="desktop-nav" aria-label="Main navigation">
+          <button
+            className={activeTab === "discover" ? "nav-link active" : "nav-link"}
+            onClick={() => showTab("discover")}
+          >
+            Discover
+          </button>
+          <button
+            className={activeTab === "orders" ? "nav-link active" : "nav-link"}
+            onClick={() => showTab("orders")}
+          >
+            Orders
+          </button>
+          <button
+            className={activeTab === "genie" ? "nav-link active" : "nav-link"}
+            onClick={() => showTab("genie")}
+          >
+            AI Genie <span className="soon-dot" />
+          </button>
+        </nav>
+
+        <div className="topbar-actions">
+          <button
+            className="cart-top-button"
+            onClick={() => showTab("cart")}
+            aria-label={`Cart with ${cartCount} items`}
+          >
+            <span>Bag</span>
+            <span className="cart-count">{cartCount}</span>
+          </button>
+
+          {isLoaded && !isSignedIn && (
+            <>
+              <SignInButton mode="modal">
+                <button className="sign-in-button">Sign in</button>
+              </SignInButton>
+
+              <SignUpButton mode="modal">
+                <button className="sign-up-button">Get started</button>
+              </SignUpButton>
+            </>
+          )}
+
+          {isLoaded && isSignedIn && (
+            <>
+              <button
+                className="profile-shortcut"
+                onClick={() => showTab("profile")}
+              >
+                Profile
+              </button>
+              <UserButton />
+            </>
+          )}
+        </div>
+      </header>
+
+      <div className="mobile-nav">
+        {(
+          [
+            ["discover", "Explore"],
+            ["cart", `Cart${cartCount ? ` (${cartCount})` : ""}`],
+            ["orders", "Orders"],
+            ["profile", "Profile"],
+            ["genie", "Genie"],
+          ] as const
+        ).map(([tab, label]) => (
+          <button
+            key={tab}
+            className={
+              activeTab === tab ? "mobile-nav-item active" : "mobile-nav-item"
+            }
+            onClick={() => showTab(tab)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="page-container">
+        <div className="page-heading">
+          <div>
+            <div className="eyebrow">A little joy, delivered.</div>
+            <h1>{pageTitle}</h1>
+          </div>
+
+          <div className="heading-note">
+            <span className="heading-sparkle">✳</span>
+            Good food. Good mood.
+          </div>
+        </div>
+
+        {(pageError || notice) && (() => {
+          const isError = Boolean(pageError);
+          const message = isError ? pageError : notice;
+          const isRestaurantMismatch =
+            isError &&
+            /different restaurant|another restaurant|one restaurant|clear.*cart|single restaurant/i.test(
+              message,
+            );
+
+          const dismissModal = () => {
+            setPageError("");
+            setNotice("");
+          };
+
+          return (
+            <div
+              role={isError ? "alertdialog" : "dialog"}
+              aria-modal="true"
+              aria-labelledby="status-modal-title"
+              onClick={dismissModal}
+              style={{
+                position: "fixed",
+                inset: 0,
+                zIndex: 1000,
+                backgroundColor: "rgba(24, 16, 10, 0.48)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: "1rem",
+              }}
+            >
+              <div
+                onClick={(event) => event.stopPropagation()}
+                style={{
+                  width: "100%",
+                  maxWidth: "420px",
+                  backgroundColor: "#fffaf3",
+                  border: isError ? "1px solid #f5c2b8" : "1px solid #cfe7d4",
+                  borderRadius: "20px",
+                  padding: "1.5rem",
+                  boxShadow: "0 20px 50px rgba(24, 16, 10, 0.22)",
+                  textAlign: "center",
+                }}
+              >
+                <div
+                  style={{
+                    width: "52px",
+                    height: "52px",
+                    borderRadius: "999px",
+                    margin: "0 auto 0.75rem",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    fontSize: "1.5rem",
+                    backgroundColor: isError ? "#fdece8" : "#eaf7ed",
+                    color: isError ? "#c0392b" : "#1f7a3d",
+                  }}
+                >
+                  {isRestaurantMismatch ? "🍽️" : isError ? "⚠️" : "✅"}
+                </div>
+                <h3
+                  id="status-modal-title"
+                  style={{
+                    margin: "0 0 1.25rem",
+                    fontSize: "1.2rem",
+                    lineHeight: 1.4,
+                    color: "#2b1c11",
+                  }}
+                >
+                  {message}
+                </h3>
+                <button
+                  type="button"
+                  className="button button-orange"
+                  onClick={dismissModal}
+                  style={{ width: "100%", justifyContent: "center" }}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {!isLoaded && (
+          <div className="loading-state">Loading Twiggy Genie...</div>
+        )}
+
+        {isLoaded && !isSignedIn && (
+          <section className="welcome-card">
+            <div className="welcome-copy">
+              <div className="eyebrow light">YOUR FOOD, YOUR WAY</div>
+              <h2>
+                Cravings have a
+                <br />
+                new best friend<span>.</span>
+              </h2>
+              <p>
+                Discover local favourites, find something delicious and get your
+                next meal sorted.
+              </p>
+              <div className="welcome-actions">
+                <SignUpButton mode="modal">
+                  <button className="button button-light">
+                    Create your account <span>↗</span>
+                  </button>
+                </SignUpButton>
+                <SignInButton mode="modal">
+                  <button className="button button-outline-light">
+                    I already have an account
+                  </button>
+                </SignInButton>
+              </div>
+            </div>
+            <div className="welcome-art" aria-hidden="true">
+              <div className="welcome-orbit orbit-one" />
+              <div className="welcome-orbit orbit-two" />
+              <div className="welcome-food">🍜</div>
+              <span className="floating-food food-one">🥑</span>
+              <span className="floating-food food-two">🍋</span>
+              <span className="floating-food food-three">🌶️</span>
+              <span className="floating-label">made with a little magic ✦</span>
+            </div>
+          </section>
+        )}
+
+        {isLoaded && isSignedIn && (
+          <>
+            {activeTab === "discover" && (
+              <>
+                {!selectedRestaurant ? (
+                  <>
+                    <section className="hero-card">
+                      <div className="hero-copy">
+                        <div className="eyebrow light">THE MENU IS YOURS</div>
+                        <h2>
+                          Hungry?
+                          <br />
+                          Let&apos;s make it <em>happen.</em>
+                        </h2>
+                        <p>
+                          From comfort classics to new discoveries, your next
+                          favourite meal is just around the corner.
+                        </p>
+                        <button
+                          className="button button-light"
+                          onClick={() => {
+                            const input = document.getElementById(
+                              "restaurant-search-input",
+                            );
+                            input?.scrollIntoView({
+                              behavior: "smooth",
+                              block: "center",
+                            });
+                            input?.focus();
+                          }}
+                        >
+                          Explore restaurants <span>↓</span>
+                        </button>
+                      </div>
+                      <div className="hero-art" aria-hidden="true">
+                        <div className="hero-circle" />
+                        <div className="hero-plate">🥙</div>
+                        <span className="hero-floating hero-float-one">✦</span>
+                        <span className="hero-floating hero-float-two">✳</span>
+                        <span className="hero-caption">
+                          fresh picks, happy bites
+                        </span>
+                      </div>
+                    </section>
+
+                    <section className="search-section" id="restaurant-search">
+                      <div className="section-heading">
+                        <div>
+                          <div className="eyebrow">FIND YOUR NEXT FAVOURITE</div>
+                          <h2>What are you in the mood for?</h2>
+                        </div>
+                        <span className="muted-text">
+                          {filteredRestaurants.length} restaurants
+                        </span>
+                      </div>
+
+                      <div className="search-controls">
+                        <label className="search-box">
+                          <span>⌕</span>
+                          <input
+                            id="restaurant-search-input"
+                            value={search}
+                            onChange={(event) => setSearch(event.target.value)}
+                            placeholder="Search restaurants, cuisine or city..."
+                          />
+                        </label>
+                        <input
+                          className="filter-input"
+                          value={cityFilter}
+                          onChange={(event) => setCityFilter(event.target.value)}
+                          placeholder="City"
+                        />
+                        <input
+                          className="filter-input"
+                          value={cuisineFilter}
+                          onChange={(event) =>
+                            setCuisineFilter(event.target.value)
+                          }
+                          placeholder="Cuisine"
+                        />
+                      </div>
+                    </section>
+
+                    <section className="restaurant-section">
+                      <div className="section-heading">
+                        <div>
+                          <div className="eyebrow">THE GOOD STUFF</div>
+                          <h2>Restaurants to love</h2>
+                        </div>
+                      </div>
+
+                      {loading && (
+                        <div className="loading-state">
+                          Loading restaurants...
+                        </div>
+                      )}
+
+                      {!loading && filteredRestaurants.length === 0 && (
+                        <div className="empty-state">
+                          <span>🍽️</span>
+                          <h3>No restaurants found</h3>
+                          <p>Try a different search or clear your filters.</p>
+                          <button
+                            className="text-button"
+                            onClick={() => {
+                              setSearch("");
+                              setCityFilter("");
+                              setCuisineFilter("");
+                            }}
+                          >
+                            Clear filters
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="restaurant-grid">
+                        {filteredRestaurants.map((restaurant, index) => (
+                          <button
+                            className="restaurant-card"
+                            key={restaurant.id}
+                            onClick={() => openRestaurant(restaurant)}
+                          >
+                            <RestaurantVisual index={index} />
+                            <div className="restaurant-card-body">
+                              <div className="restaurant-card-top">
+                                <h3>{restaurant.name}</h3>
+                                <span className="rating">
+                                  ★ {restaurant.rating ?? "—"}
+                                </span>
+                              </div>
+                              <p className="restaurant-meta">
+                                {restaurant.cuisine || "Various cuisines"}
+                                {restaurant.city ? ` · ${restaurant.city}` : ""}
+                              </p>
+                              <div className="restaurant-card-bottom">
+                                <span className="price-band">
+                                  {restaurant.price_band || "Explore menu"}
+                                </span>
+                                <span
+                                  className={
+                                    restaurant.is_open === false
+                                      ? "closed-label"
+                                      : "open-label"
+                                  }
+                                >
+                                  {restaurant.is_open === false
+                                    ? "Currently closed"
+                                    : "View menu ↗"}
+                                </span>
+                              </div>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  </>
+                ) : (
+                  <section className="menu-section">
+                    <button
+                      className="back-button"
+                      onClick={() => {
+                        setSelectedRestaurant(null);
+                        setDishes([]);
+                      }}
+                    >
+                      ← Back to restaurants
+                    </button>
+
+                    <div className="menu-intro">
+                      <div>
+                        <div className="eyebrow">
+                          {selectedRestaurant.cuisine || "RESTAURANT MENU"}
+                        </div>
+                        <h2>{selectedRestaurant.name}</h2>
+                        <p>
+                          {selectedRestaurant.description ||
+                            selectedRestaurant.city}
+                        </p>
+                      </div>
+                      <div className="menu-rating">
+                        ★ {selectedRestaurant.rating ?? "—"}
+                      </div>
+                    </div>
+
+                    <div className="menu-filter-row">
+                      <h3>Explore the menu</h3>
+                      <select
+                        value={vegFilter}
+                        onChange={(event) => setVegFilter(event.target.value)}
+                        aria-label="Filter dishes by food type"
+                      >
+                        <option value="all">All dishes</option>
+                        <option value="veg">Vegetarian</option>
+                        <option value="egg">Contains egg</option>
+                        <option value="nonveg">Non-vegetarian</option>
+                      </select>
+                    </div>
+
+                    {loading && (
+                      <div className="loading-state">Loading menu...</div>
+                    )}
+
+                    {!loading && filteredDishes.length === 0 && (
+                      <div className="empty-state">
+                        <span>🥢</span>
+                        <h3>No dishes to show</h3>
+                        <p>There are no matching dishes in this menu.</p>
+                      </div>
+                    )}
+
+                    <div className="dish-list">
+                      {filteredDishes.map((dish) => (
+                        <article className="dish-card" key={dish.id}>
+                          <div className="dish-icon">
+                            {dish.veg_type === "nonveg"
+                              ? "🍗"
+                              : dish.veg_type === "egg"
+                                ? "🍳"
+                                : "🥬"}
+                          </div>
+                          <div className="dish-info">
+                            <div className="dish-title-row">
+                              <h3>{dish.name}</h3>
+                              <span
+                                className={`food-type ${dish.veg_type || "unknown"}`}
+                              >
+                                {dish.veg_type || "Unspecified"}
+                              </span>
+                            </div>
+                            <p>
+                              {dish.prep_minutes
+                                ? `${dish.prep_minutes} min preparation`
+                                : "Made fresh"}
+                              {dish.jain_friendly ? " · Jain friendly" : ""}
+                            </p>
+                            <div className="dish-bottom">
+                              <strong>{money(dish.price)}</strong>
+                              {dish.spice_level !== undefined && (
+                                <span className="spice-level">
+                                  🌶️ Spice {dish.spice_level}/5
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <button
+                            className="add-button"
+                            disabled={loading || dish.is_available === false}
+                            onClick={() => addToCart(dish)}
+                          >
+                            {dish.is_available === false
+                              ? "Unavailable"
+                              : "+ Add"}
+                          </button>
+                        </article>
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </>
+            )}
+
+            {activeTab === "cart" && (
+              <section className="content-panel">
+                <div className="panel-heading">
+                  <div>
+                    <div className="eyebrow">READY WHEN YOU ARE</div>
+                    <h2>Your delicious picks</h2>
+                  </div>
+                  {cart?.items?.length ? (
+                    <button
+                      className="text-button danger-text"
+                      onClick={clearCart}
+                      disabled={loading}
+                    >
+                      Clear cart
+                    </button>
+                  ) : null}
+                </div>
+
+                {!cart?.items?.length ? (
+                  <div className="empty-state">
+                    <span>🛍️</span>
+                    <h3>Your cart is taking a little break</h3>
+                    <p>Find something delicious and add it here.</p>
+                    <button
+                      className="button button-orange"
+                      onClick={() => showTab("discover")}
+                    >
+                      Explore restaurants <span>↗</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="cart-restaurant-label">
+                      Ordering from{" "}
+                      <strong>{cart.restaurant_name || "Your restaurant"}</strong>
+                    </div>
+
+                    <div className="cart-items">
+                      {cart.items.map((item) => (
+                        <div className="cart-item" key={item.id}>
+                          <div className="cart-item-icon">🍽️</div>
+                          <div className="cart-item-info">
+                            <h3>{item.dish_name}</h3>
+                            <p>{money(item.unit_price)} each</p>
+                          </div>
+                          <div className="quantity-control">
+                            <button
+                              disabled={loading}
+                              aria-label={`Decrease ${item.dish_name} quantity`}
+                              onClick={() =>
+                                updateCartItem(item, Number(item.quantity) - 1)
+                              }
+                            >
+                              −
+                            </button>
+                            <span>{item.quantity}</span>
+                            <button
+                              disabled={loading}
+                              aria-label={`Increase ${item.dish_name} quantity`}
+                              onClick={() =>
+                                updateCartItem(item, Number(item.quantity) + 1)
+                              }
+                            >
+                              +
+                            </button>
+                          </div>
+                          <strong className="cart-line-total">
+                            {money(item.line_total)}
+                          </strong>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="checkout-panel">
+                      <div className="checkout-summary">
+                        <span>Subtotal</span>
+                        <strong>{money(cart.subtotal)}</strong>
+                      </div>
+                      <p className="checkout-note">
+                        Delivery fee and final amount are confirmed by the
+                        backend.
+                      </p>
+                      <label className="field-label" htmlFor="checkout-address">
+                        Delivery address
+                      </label>
+                      <textarea
+                        id="checkout-address"
+                        value={checkoutAddress}
+                        onChange={(event) =>
+                          setCheckoutAddress(event.target.value)
+                        }
+                        placeholder={
+                          profile.delivery_address ||
+                          "Enter your complete delivery address"
+                        }
+                        rows={3}
+                      />
+                      <button
+                        className="button button-orange checkout-button"
+                        onClick={checkout}
+                        disabled={orderBusy || loading}
+                      >
+                        {orderBusy ? "Placing order..." : "Place order"}
+                        <span>↗</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </section>
+            )}
+
+            {activeTab === "orders" && (
+              <section className="content-panel">
+                {selectedOrder ? (
+                  <>
+                    <button
+                      className="back-button"
+                      onClick={() => setSelectedOrder(null)}
+                    >
+                      ← Back to orders
+                    </button>
+                    <div className="panel-heading">
+                      <div>
+                        <div className="eyebrow">ORDER DETAILS</div>
+                        <h2>Order #{selectedOrder.id?.slice(0, 8)}</h2>
+                      </div>
+                      <span className="status-pill">
+                        {prettyStatus(selectedOrder.status)}
+                      </span>
+                    </div>
+
+                    <div className="order-detail-card">
+                      <h3>Items</h3>
+                      {(selectedOrder.items || []).map((item, index) => (
+                        <div className="order-item-row" key={item.id || index}>
+                          <span>
+                            {item.dish_name} × {item.quantity}
+                          </span>
+                          <strong>{money(item.line_total)}</strong>
+                        </div>
+                      ))}
+                      <div className="order-total-row">
+                        <span>Total</span>
+                        <strong>{money(selectedOrder.total_amount)}</strong>
+                      </div>
+                      <div className="order-address">
+                        <strong>Delivery address</strong>
+                        <p>
+                          {selectedOrder.delivery_address || "Not available"}
+                        </p>
+                      </div>
+                    </div>
+
+                    {selectedOrder.status_history?.length ? (
+                      <div className="timeline">
+                        <h3>Order timeline</h3>
+                        {selectedOrder.status_history.map((entry, index) => (
+                          <div className="timeline-item" key={index}>
+                            <span className="timeline-dot" />
+                            <div>
+                              <strong>{prettyStatus(entry.status)}</strong>
+                              <p>
+                                {entry.created_at
+                                  ? new Date(entry.created_at).toLocaleString()
+                                  : ""}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {["pending", "confirmed"].includes(
+                      (selectedOrder.status || "").toLowerCase(),
+                    ) && (
+                      <button
+                        className="button button-danger"
+                        disabled={loading}
+                        onClick={() => cancelOrder(selectedOrder)}
+                      >
+                        Cancel order
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div className="panel-heading">
+                      <div>
+                        <div className="eyebrow">THE FOOD MEMORIES</div>
+                        <h2>Your order history</h2>
+                      </div>
+                      <button
+                        className="text-button"
+                        onClick={() =>
+                          loadOrders().catch((error) =>
+                            setPageError(errorMessage(error)),
+                          )
+                        }
+                      >
+                        ↻ Refresh
+                      </button>
+                    </div>
+
+                    {orders.length === 0 ? (
+                      <div className="empty-state">
+                        <span>📦</span>
+                        <h3>No orders just yet</h3>
+                        <p>
+                          Your next delicious discovery could be right around
+                          the corner.
+                        </p>
+                        <button
+                          className="button button-orange"
+                          onClick={() => showTab("discover")}
+                        >
+                          Find food
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="orders-list">
+                        {orders.map((order) => (
+                          <button
+                            className="order-card"
+                            key={order.id}
+                            onClick={() => openOrder(order)}
+                          >
+                            <div className="order-card-icon">🥡</div>
+                            <div className="order-card-main">
+                              <strong>Order #{order.id?.slice(0, 8)}</strong>
+                              <span>
+                                {order.created_at
+                                  ? new Date(order.created_at).toLocaleString()
+                                  : "Date unavailable"}
+                              </span>
+                            </div>
+                            <div className="order-card-end">
+                              <strong>
+                                {money(order.total_amount ?? order.subtotal)}
+                              </strong>
+                              <span className="status-pill">
+                                {prettyStatus(order.status)}
+                              </span>
+                            </div>
+                            <span className="order-arrow">↗</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </section>
+            )}
+
+            {activeTab === "profile" && (
+              <section className="content-panel profile-panel">
+                <div className="panel-heading">
+                  <div>
+                    <div className="eyebrow">MAKE IT YOURS</div>
+                    <h2>Your food preferences</h2>
+                    <p className="panel-subtitle">
+                      Help Twiggy Genie understand what you love and what to
+                      avoid.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="profile-form">
+                  <div className="form-section-title">Your preferences</div>
+
+                  <label className="field-label" htmlFor="dietary">
+                    Dietary preferences
+                  </label>
+                  <input
+                    id="dietary"
+                    value={dietaryInput}
+                    onChange={(event) => setDietaryInput(event.target.value)}
+                    placeholder="e.g. veg, jain, eggetarian"
+                  />
+                  <p className="field-hint">
+                    Separate multiple preferences with commas.
+                  </p>
+
+                  <label className="field-label" htmlFor="allergens">
+                    Allergens to avoid
+                  </label>
+                  <input
+                    id="allergens"
+                    value={allergenInput}
+                    onChange={(event) => setAllergenInput(event.target.value)}
+                    placeholder="e.g. peanuts, dairy, gluten"
+                  />
+
+                  <label className="field-label" htmlFor="additional">
+                    Additional preferences
+                  </label>
+                  <input
+                    id="additional"
+                    value={additionalInput}
+                    onChange={(event) => setAdditionalInput(event.target.value)}
+                    placeholder="e.g. less spicy, no onion"
+                  />
+
+                  <div className="form-section-title">Delivery details</div>
+
+                  <label className="field-label" htmlFor="profile-city">
+                    City
+                  </label>
+                  <input
+                    id="profile-city"
+                    value={profileCity}
+                    onChange={(event) => setProfileCity(event.target.value)}
+                    placeholder="Your city"
+                  />
+
+                  <label className="field-label" htmlFor="profile-address">
+                    Default delivery address
+                  </label>
+                  <textarea
+                    id="profile-address"
+                    rows={3}
+                    value={profileAddress}
+                    onChange={(event) => setProfileAddress(event.target.value)}
+                    placeholder="Your complete delivery address"
+                  />
+
+                  <div className="form-section-title">Budget preferences</div>
+                  <div className="budget-grid">
+                    <div>
+                      <label className="field-label" htmlFor="budget-min">
+                        Minimum budget (₹)
+                      </label>
+                      <input
+                        id="budget-min"
+                        type="number"
+                        min="0"
+                        step="1"
+                        value={budgetMin}
+                        onChange={(event) => setBudgetMin(event.target.value)}
+                        placeholder="Optional"
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label" htmlFor="budget-max">
+                        Maximum budget (₹)
+                      </label>
+                      <input
+                        id="budget-max"
+                        type="number"
+                        min="0"
+                        step="1"
+                        value={budgetMax}
+                        onChange={(event) => setBudgetMax(event.target.value)}
+                        placeholder="Optional"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    className="button button-orange save-profile-button"
+                    onClick={saveProfile}
+                    disabled={loading}
+                  >
+                    {loading ? "Saving..." : "Save preferences"}
+                    <span>↗</span>
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {activeTab === "genie" && (
+              <section className="genie-panel">
+                <div className="genie-orb">T</div>
+                <div className="eyebrow">YOUR PERSONAL FOOD COMPANION</div>
+                <h2>Hey there, hungry human.</h2>
+                <p>
+                  Soon, you&apos;ll be able to tell me what you&apos;re craving
+                  in plain language. I&apos;ll find the right dishes, respect
+                  your preferences and help you order.
+                </p>
+
+                <div className="genie-coming-soon">
+                  <span className="coming-soon-star">✦</span>
+                  <strong>The Genie is getting ready.</strong>
+                  <span>
+                    Conversational ordering will be available once the AI
+                    Gateway is connected.
+                  </span>
+                </div>
+
+                <div className="genie-examples">
+                  <span>Imagine asking:</span>
+                  <div>“Find me a spicy vegetarian dinner.”</div>
+                  <div>“Add two dosas to my cart.”</div>
+                  <div>“What can I eat without peanuts?”</div>
+                </div>
+              </section>
+            )}
+          </>
+        )}
+
+        <footer className="footer">
+          <div className="footer-brand">
+            <span className="footer-mark">T</span>
+            twiggy genie
+          </div>
+          <span>Made for good food and better moods.</span>
+        </footer>
+      </div>
+    </main>
+  );
+}

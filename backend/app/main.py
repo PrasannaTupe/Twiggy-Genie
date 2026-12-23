@@ -1,8 +1,14 @@
 
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
+from app.services.order_simulator import run_order_simulator
+
 from app.api.routes.health import router as health_router
 from app.api.routes.restaurants import router as restaurants_router
 from app.api.routes.dishes import router as dishes_router
@@ -11,13 +17,35 @@ from app.api.routes.users import router as users_router
 from app.api.routes.cart import router as cart_router
 from app.api.routes.orders import router as orders_router
 
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    simulator_task = None
+
+    if settings.order_simulator_enabled:
+        simulator_task = asyncio.create_task(run_order_simulator())
+
+    try:
+        yield
+    finally:
+        if simulator_task is not None:
+            simulator_task.cancel()
+
+            try:
+                await simulator_task
+            except asyncio.CancelledError:
+                logger.info("Order simulator stopped.")
+
 
 def create_app() -> FastAPI:
     application = FastAPI(
         title=settings.app_name,
         description="Backend API for Twiggy Genie food ordering.",
-        version="0.2.0",
+        version="0.3.0",
         debug=settings.debug,
+        lifespan=lifespan,
     )
 
     application.add_middleware(
