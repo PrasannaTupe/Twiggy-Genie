@@ -21,6 +21,15 @@ type Restaurant = {
   open_hours?: string | null;
 };
 
+type RestaurantFilterOptions = {
+  cities: string[];
+  cuisines: string[];
+  price_bands: number[];
+  total_restaurants: number;
+};
+
+const RESTAURANTS_PER_PAGE = 12;
+
 type Dish = {
   id: string;
   restaurant_id?: string;
@@ -466,6 +475,19 @@ export default function AppShell() {
   const [search, setSearch] = useState("");
   const [cityFilter, setCityFilter] = useState("");
   const [cuisineFilter, setCuisineFilter] = useState("");
+  const [priceBandFilter, setPriceBandFilter] = useState<string>("");
+  const [openOnlyFilter, setOpenOnlyFilter] = useState(false);
+  const [minRatingFilter, setMinRatingFilter] = useState<string>("");
+
+  const [filterOptions, setFilterOptions] = useState<RestaurantFilterOptions>({
+    cities: [],
+    cuisines: [],
+    price_bands: [],
+    total_restaurants: 0,
+  });
+  const [totalMatchingRestaurants, setTotalMatchingRestaurants] = useState(0);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [restaurantsLoading, setRestaurantsLoading] = useState(false);
   const [vegFilter, setVegFilter] = useState("all");
 
   const [loading, setLoading] = useState(false);
@@ -488,10 +510,54 @@ export default function AppShell() {
     return getToken();
   }, [getToken, isSignedIn]);
 
-  const loadRestaurants = useCallback(async () => {
-    const data = await apiRequest<unknown>("/api/restaurants");
-    setRestaurants(asArray<Restaurant>(data));
+  const loadFilterOptions = useCallback(async () => {
+    const data = await apiRequest<RestaurantFilterOptions>(
+      "/api/restaurants/filters",
+    );
+    setFilterOptions({
+      cities: Array.isArray(data?.cities) ? data.cities : [],
+      cuisines: Array.isArray(data?.cuisines) ? data.cuisines : [],
+      price_bands: Array.isArray(data?.price_bands) ? data.price_bands : [],
+      total_restaurants: Number(data?.total_restaurants ?? 0),
+    });
   }, []);
+
+  const buildRestaurantFilterParams = useCallback(() => {
+    const params = new URLSearchParams();
+    if (cityFilter) params.set("city", cityFilter);
+    if (cuisineFilter) params.set("cuisine", cuisineFilter);
+    if (priceBandFilter) params.set("price_band", priceBandFilter);
+    if (openOnlyFilter) params.set("is_open", "true");
+    if (minRatingFilter) params.set("min_rating", minRatingFilter);
+    return params;
+  }, [cityFilter, cuisineFilter, priceBandFilter, openOnlyFilter, minRatingFilter]);
+
+  const loadRestaurants = useCallback(
+    async (page = currentPage) => {
+      setRestaurantsLoading(true);
+      try {
+        const listParams = buildRestaurantFilterParams();
+        listParams.set("limit", String(RESTAURANTS_PER_PAGE));
+        listParams.set("offset", String((page - 1) * RESTAURANTS_PER_PAGE));
+
+        const countParams = buildRestaurantFilterParams();
+        const countQuery = countParams.toString();
+
+        const [listData, countData] = await Promise.all([
+          apiRequest<unknown>(`/api/restaurants?${listParams.toString()}`),
+          apiRequest<{ total: number }>(
+            `/api/restaurants/count${countQuery ? `?${countQuery}` : ""}`,
+          ),
+        ]);
+
+        setRestaurants(asArray<Restaurant>(listData));
+        setTotalMatchingRestaurants(Number(countData?.total ?? 0));
+      } finally {
+        setRestaurantsLoading(false);
+      }
+    },
+    [buildRestaurantFilterParams, currentPage],
+  );
 
   const loadCart = useCallback(async () => {
     const authToken = await token();
@@ -573,8 +639,14 @@ export default function AppShell() {
   }, [isSignedIn, loadCart, loadOrders, loadProfile]);
 
   useEffect(() => {
-    loadRestaurants().catch((error) => setPageError(errorMessage(error)));
-  }, [loadRestaurants]);
+    loadFilterOptions().catch((error) => setPageError(errorMessage(error)));
+  }, [loadFilterOptions]);
+
+  useEffect(() => {
+    loadRestaurants(currentPage).catch((error) =>
+      setPageError(errorMessage(error)),
+    );
+  }, [loadRestaurants, currentPage]);
 
   useEffect(() => {
     if (!isLoaded || !isSignedIn) return;
@@ -621,25 +693,40 @@ export default function AppShell() {
 
   const filteredRestaurants = useMemo(() => {
     const query = search.toLowerCase().trim();
+    if (!query) return restaurants;
 
-    return restaurants.filter((restaurant) => {
-      const matchesSearch =
-        !query ||
+    return restaurants.filter(
+      (restaurant) =>
         restaurant.name?.toLowerCase().includes(query) ||
         restaurant.cuisine?.toLowerCase().includes(query) ||
-        restaurant.city?.toLowerCase().includes(query);
+        restaurant.city?.toLowerCase().includes(query),
+    );
+  }, [restaurants, search]);
 
-      const matchesCity =
-        !cityFilter ||
-        restaurant.city?.toLowerCase().includes(cityFilter.toLowerCase());
+  const totalPages = Math.max(
+    1,
+    Math.ceil(totalMatchingRestaurants / RESTAURANTS_PER_PAGE),
+  );
 
-      const matchesCuisine =
-        !cuisineFilter ||
-        restaurant.cuisine?.toLowerCase().includes(cuisineFilter.toLowerCase());
+  const clearAllFilters = () => {
+    setSearch("");
+    setCityFilter("");
+    setCuisineFilter("");
+    setPriceBandFilter("");
+    setOpenOnlyFilter(false);
+    setMinRatingFilter("");
+    setCurrentPage(1);
+    setRestaurants([]);
+  };
 
-      return matchesSearch && matchesCity && matchesCuisine;
-    });
-  }, [restaurants, search, cityFilter, cuisineFilter]);
+  const changePage = (nextPage: number) => {
+    const clamped = Math.max(1, Math.min(totalPages, nextPage));
+    if (clamped === currentPage) return;
+    setCurrentPage(clamped);
+    document
+      .getElementById("restaurant-search")
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   const filteredDishes = useMemo(() => {
     return dishes.filter((dish) => {
@@ -1218,42 +1305,189 @@ export default function AppShell() {
                     </section>
 
                     <section className="search-section" id="restaurant-search">
-                      <div className="section-heading">
-                        <div>
-                          <div className="eyebrow">FIND YOUR NEXT FAVOURITE</div>
-                          <h2>What are you in the mood for?</h2>
-                        </div>
-                        <span className="muted-text">
-                          {filteredRestaurants.length} restaurants
-                        </span>
+                    <div className="section-heading">
+                      <div>
+                        <div className="eyebrow">FIND YOUR NEXT FAVOURITE</div>
+                        <h2>What are you in the mood for?</h2>
                       </div>
+                      <span className="muted-text">
+                        {totalMatchingRestaurants} matching restaurants
+                      </span>
+                    </div>
 
-                      <div className="search-controls">
-                        <label className="search-box">
-                          <span>⌕</span>
-                          <input
-                            id="restaurant-search-input"
-                            value={search}
-                            onChange={(event) => setSearch(event.target.value)}
-                            placeholder="Search restaurants, cuisine or city..."
-                          />
-                        </label>
+                    <div className="search-controls">
+                      <label className="search-box">
+                        <span>⌕</span>
                         <input
-                          className="filter-input"
-                          value={cityFilter}
-                          onChange={(event) => setCityFilter(event.target.value)}
-                          placeholder="City"
+                          id="restaurant-search-input"
+                          value={search}
+                          onChange={(event) => setSearch(event.target.value)}
+                          placeholder="Search restaurants on this page..."
                         />
+                      </label>
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={clearAllFilters}
+                      >
+                        Clear filters
+                      </button>
+                    </div>
+
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+                        gap: "0.75rem",
+                        marginTop: "0.85rem",
+                      }}
+                    >
+                      <details
+                        style={{
+                          border: "1px solid #e6d8c8",
+                          borderRadius: "12px",
+                          backgroundColor: "#ffffff",
+                          padding: "0.55rem 0.85rem",
+                        }}
+                      >
+                        <summary style={{ cursor: "pointer", fontSize: "0.9rem", color: "#2b1c11" }}>
+                          City{cityFilter ? `: ${cityFilter}` : ""}
+                        </summary>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", marginTop: "0.5rem" }}>
+                          {filterOptions.cities.map((city) => (
+                            <label key={city} style={{ display: "flex", alignItems: "center", gap: "0.45rem", fontSize: "0.85rem", cursor: "pointer" }}>
+                              <input
+                                type="checkbox"
+                                checked={cityFilter === city}
+                                onChange={() => {
+                                  setRestaurants([]);
+                                  setCurrentPage(1);
+                                  setCityFilter(cityFilter === city ? "" : city);
+                                }}
+                              />
+                              {city}
+                            </label>
+                          ))}
+                        </div>
+                      </details>
+
+                      <details
+                        style={{
+                          border: "1px solid #e6d8c8",
+                          borderRadius: "12px",
+                          backgroundColor: "#ffffff",
+                          padding: "0.55rem 0.85rem",
+                        }}
+                      >
+                        <summary style={{ cursor: "pointer", fontSize: "0.9rem", color: "#2b1c11" }}>
+                          Cuisine{cuisineFilter ? `: ${cuisineFilter}` : ""}
+                        </summary>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", marginTop: "0.5rem" }}>
+                          {filterOptions.cuisines.map((cuisine) => (
+                            <label key={cuisine} style={{ display: "flex", alignItems: "center", gap: "0.45rem", fontSize: "0.85rem", cursor: "pointer" }}>
+                              <input
+                                type="checkbox"
+                                checked={cuisineFilter === cuisine}
+                                onChange={() => {
+                                  setRestaurants([]);
+                                  setCurrentPage(1);
+                                  setCuisineFilter(cuisineFilter === cuisine ? "" : cuisine);
+                                }}
+                              />
+                              {cuisine}
+                            </label>
+                          ))}
+                        </div>
+                      </details>
+
+                      <details
+                        style={{
+                          border: "1px solid #e6d8c8",
+                          borderRadius: "12px",
+                          backgroundColor: "#ffffff",
+                          padding: "0.55rem 0.85rem",
+                        }}
+                      >
+                        <summary style={{ cursor: "pointer", fontSize: "0.9rem", color: "#2b1c11" }}>
+                          Price band{priceBandFilter ? `: ${"₹".repeat(Number(priceBandFilter))}` : ""}
+                        </summary>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", marginTop: "0.5rem" }}>
+                          {filterOptions.price_bands.map((band) => {
+                            const bandStr = String(band);
+                            return (
+                              <label key={band} style={{ display: "flex", alignItems: "center", gap: "0.45rem", fontSize: "0.85rem", cursor: "pointer" }}>
+                                <input
+                                  type="checkbox"
+                                  checked={priceBandFilter === bandStr}
+                                  onChange={() => {
+                                    setRestaurants([]);
+                                    setCurrentPage(1);
+                                    setPriceBandFilter(priceBandFilter === bandStr ? "" : bandStr);
+                                  }}
+                                />
+                                {"₹".repeat(band)} (Band {band})
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </details>
+
+                      <details
+                        style={{
+                          border: "1px solid #e6d8c8",
+                          borderRadius: "12px",
+                          backgroundColor: "#ffffff",
+                          padding: "0.55rem 0.85rem",
+                        }}
+                      >
+                        <summary style={{ cursor: "pointer", fontSize: "0.9rem", color: "#2b1c11" }}>
+                          Min rating{minRatingFilter ? `: ${minRatingFilter}+ ★` : ""}
+                        </summary>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", marginTop: "0.5rem" }}>
+                          {["4.5", "4.0", "3.5"].map((rating) => (
+                            <label key={rating} style={{ display: "flex", alignItems: "center", gap: "0.45rem", fontSize: "0.85rem", cursor: "pointer" }}>
+                              <input
+                                type="checkbox"
+                                checked={minRatingFilter === rating}
+                                onChange={() => {
+                                  setRestaurants([]);
+                                  setCurrentPage(1);
+                                  setMinRatingFilter(minRatingFilter === rating ? "" : rating);
+                                }}
+                              />
+                              {rating}+ ★
+                            </label>
+                          ))}
+                        </div>
+                      </details>
+
+                      <label
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "0.5rem",
+                          border: "1px solid #e6d8c8",
+                          borderRadius: "12px",
+                          backgroundColor: "#ffffff",
+                          padding: "0.55rem 0.85rem",
+                          fontSize: "0.9rem",
+                          color: "#2b1c11",
+                          cursor: "pointer",
+                        }}
+                      >
                         <input
-                          className="filter-input"
-                          value={cuisineFilter}
-                          onChange={(event) =>
-                            setCuisineFilter(event.target.value)
-                          }
-                          placeholder="Cuisine"
+                          type="checkbox"
+                          checked={openOnlyFilter}
+                          onChange={(event) => {
+                            setRestaurants([]);
+                            setCurrentPage(1);
+                            setOpenOnlyFilter(event.target.checked);
+                          }}
                         />
-                      </div>
-                    </section>
+                        Open now only
+                      </label>
+                    </div>
+                  </section>
 
                     <section className="restaurant-section">
                       <div className="section-heading">
@@ -1263,29 +1497,82 @@ export default function AppShell() {
                         </div>
                       </div>
 
-                      {loading && (
-                        <div className="loading-state">
-                          Loading restaurants...
-                        </div>
-                      )}
+                      {!restaurantsLoading && totalMatchingRestaurants > 0 && totalPages > 1 && (
+                      <nav
+                        aria-label="Restaurant pagination"
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          gap: "0.45rem",
+                          marginTop: "1.75rem",
+                        }}
+                      >
+                        <button
+                          type="button"
+                          className="text-button"
+                          disabled={currentPage <= 1}
+                          onClick={() => changePage(currentPage - 1)}
+                          style={{
+                            padding: "0.45rem 0.85rem",
+                            borderRadius: "10px",
+                            border: "1px solid #e6d8c8",
+                            backgroundColor: "#ffffff",
+                            opacity: currentPage <= 1 ? 0.45 : 1,
+                            cursor: currentPage <= 1 ? "not-allowed" : "pointer",
+                          }}
+                        >
+                          ← Previous
+                        </button>
 
-                      {!loading && filteredRestaurants.length === 0 && (
-                        <div className="empty-state">
-                          <span>🍽️</span>
-                          <h3>No restaurants found</h3>
-                          <p>Try a different search or clear your filters.</p>
-                          <button
-                            className="text-button"
-                            onClick={() => {
-                              setSearch("");
-                              setCityFilter("");
-                              setCuisineFilter("");
-                            }}
-                          >
-                            Clear filters
-                          </button>
-                        </div>
-                      )}
+                        {Array.from({ length: totalPages }, (_, index) => index + 1).map(
+                          (pageNum) => {
+                            const isActive = pageNum === currentPage;
+                            return (
+                              <button
+                                key={pageNum}
+                                type="button"
+                                aria-current={isActive ? "page" : undefined}
+                                onClick={() => changePage(pageNum)}
+                                style={{
+                                  minWidth: "2.25rem",
+                                  height: "2.25rem",
+                                  padding: "0 0.6rem",
+                                  borderRadius: "10px",
+                                  border: isActive
+                                    ? "1px solid #f97316"
+                                    : "1px solid #e6d8c8",
+                                  backgroundColor: isActive ? "#f97316" : "#ffffff",
+                                  color: isActive ? "#ffffff" : "#2b1c11",
+                                  fontWeight: isActive ? 700 : 500,
+                                  cursor: "pointer",
+                                }}
+                              >
+                                {pageNum}
+                              </button>
+                            );
+                          },
+                        )}
+
+                        <button
+                          type="button"
+                          className="text-button"
+                          disabled={currentPage >= totalPages}
+                          onClick={() => changePage(currentPage + 1)}
+                          style={{
+                            padding: "0.45rem 0.85rem",
+                            borderRadius: "10px",
+                            border: "1px solid #e6d8c8",
+                            backgroundColor: "#ffffff",
+                            opacity: currentPage >= totalPages ? 0.45 : 1,
+                            cursor: currentPage >= totalPages ? "not-allowed" : "pointer",
+                          }}
+                        >
+                          Next →
+                        </button>
+                      </nav>
+                    )}
 
                       <div className="restaurant-grid">
                         {filteredRestaurants.map((restaurant, index) => (

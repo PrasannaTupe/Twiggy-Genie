@@ -87,3 +87,71 @@ def list_restaurant_coordinates(
     )
 
     return response.data or []
+
+
+def get_restaurant_filter_options(
+    client: Client | None = None,
+) -> dict[str, Any]:
+    """Retrieve available values for restaurant filters."""
+    db = client or get_supabase_client()
+
+    response = (
+        db.table("restaurants")
+        .select("city,cuisine,price_band")
+        .execute()
+    )
+
+    rows = response.data or []
+
+    return {
+        "cities": sorted({
+            row["city"].strip()
+            for row in rows
+            if row.get("city") and row["city"].strip()
+        }),
+        "cuisines": sorted({
+            row["cuisine"].strip()
+            for row in rows
+            if row.get("cuisine") and row["cuisine"].strip()
+        }),
+        "price_bands": sorted({
+            int(row["price_band"])
+            for row in rows
+            if row.get("price_band") is not None
+        }),
+        "total_restaurants": len(rows),
+    }
+
+
+def count_restaurants(
+    city: str | None = None,
+    cuisine: str | None = None,
+    is_open: bool | None = None,
+    min_rating: float | None = None,
+    price_band: int | None = None,
+    client: Client | None = None,
+) -> int:
+    """Count restaurants matching the supplied filters."""
+    db = client or get_supabase_client()
+
+    query = db.table("restaurants").select("id", count="exact")
+
+    if city:
+        query = query.ilike("city", city.strip())
+
+    if cuisine:
+        query = query.ilike("cuisine", cuisine.strip())
+
+    if is_open is not None:
+        query = query.eq("is_open", is_open)
+
+    if min_rating is not None:
+        query = query.gte("rating", min_rating)
+
+    if price_band is not None:
+        query = query.eq("price_band", price_band)
+
+    response = query.execute()
+
+    return response.count or 0
+

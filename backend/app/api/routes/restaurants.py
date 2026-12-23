@@ -9,6 +9,12 @@ from app.repositories.restaurant_repository import (
 )
 from app.repositories.dish_repository import get_restaurant_menu
 
+from app.repositories.restaurant_repository import (
+    get_restaurant_by_id,
+    list_restaurants,
+    get_restaurant_filter_options,
+    count_restaurants,
+)
 
 router = APIRouter(prefix="/api/restaurants", tags=["Restaurants"])
 
@@ -33,6 +39,32 @@ def search_restaurants(
         limit=limit,
         offset=offset,
     )
+
+
+@router.get("/filters")
+def restaurant_filter_options() -> dict[str, Any]:
+    """Return available restaurant filter options."""
+    return get_restaurant_filter_options()
+
+
+@router.get("/count")
+def restaurant_count(
+    city: str | None = None,
+    cuisine: str | None = None,
+    is_open: bool | None = None,
+    min_rating: float | None = Query(default=None, ge=0, le=5),
+    price_band: int | None = Query(default=None, ge=1, le=4),
+) -> dict[str, int]:
+    """Return the number of restaurants matching the filters."""
+    total = count_restaurants(
+        city=city,
+        cuisine=cuisine,
+        is_open=is_open,
+        min_rating=min_rating,
+        price_band=price_band,
+    )
+
+    return {"total": total}
 
 
 @router.get("/{restaurant_id}")
