@@ -12,7 +12,7 @@ from app.repositories.restaurant_repository import get_restaurant_by_id
 from app.repositories.user_repository import get_user_profile
 from app.services.cart_service import get_user_cart
 from app.services.dietary_service import get_dish_restriction_reasons
-
+from postgrest.exceptions import APIError
 
 def _haversine_km(
     lat1: float,
@@ -190,16 +190,42 @@ def checkout_user_cart(
         delivery_lng=longitude,
     )
 
-    result = place_order_rpc(
-        user_id=user_id,
-        idempotency_key=idempotency_key,
-        delivery_address=address,
-        delivery_lat=latitude,
-        delivery_lng=longitude,
-        delivery_fee=0,
-        prep_seconds=prep_seconds,
-        delivery_seconds=delivery_seconds,
-    )
+    try:
+        result = place_order_rpc(
+            user_id=user_id,
+            idempotency_key=idempotency_key,
+            delivery_address=address,
+            delivery_lat=latitude,
+            delivery_lng=longitude,
+            delivery_fee=0,
+            prep_seconds=prep_seconds,
+            delivery_seconds=delivery_seconds,
+        )
+    except APIError as exc:
+        error_data = exc.args[0] if exc.args else None
+
+        if isinstance(error_data, dict):
+            error_message = str(error_data.get("message", ""))
+        else:
+            error_message = str(getattr(exc, "message", exc))
+
+        if "restaurant is closed" in error_message.lower():
+            restaurant_name = restaurant.get("name") or "This restaurant"
+            opening_hours = restaurant.get("open_hours")
+
+            detail = f"{restaurant_name} is currently closed."
+
+            if opening_hours:
+                detail += f" Its opening hours are {opening_hours}."
+
+            detail += " Please try again during its opening hours."
+
+            raise HTTPException(
+                status_code=409,
+                detail=detail,
+            ) from exc
+
+    raise
 
     return {
         "order_id": result["order_id"],

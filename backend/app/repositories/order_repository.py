@@ -47,15 +47,20 @@ def get_order_by_idempotency_key(
     idempotency_key: str,
     client: Client | None = None,
 ) -> dict[str, Any] | None:
+    """Find an existing order for an idempotent checkout request."""
+    db = _db(client)
+
     response = (
-        _db(client)
-        .table("orders")
+        db.table("orders")
         .select("id,status")
         .eq("user_id", user_id)
         .eq("idempotency_key", idempotency_key)
         .maybe_single()
         .execute()
     )
+
+    if response is None:
+        return None
 
     return response.data
 

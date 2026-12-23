@@ -18,6 +18,7 @@ type Restaurant = {
   rating?: number;
   price_band?: string;
   is_open?: boolean;
+  open_hours?: string | null;
 };
 
 type Dish = {
@@ -31,7 +32,8 @@ type Dish = {
   rating?: number;
   prep_minutes?: number;
   is_available?: boolean;
-  allergen_data_status?: string;
+  allergens?: string[] | null;
+  allergen_data_status?: string | null;
 };
 
 type CartItem = {
@@ -123,6 +125,88 @@ function prettyStatus(value?: string) {
     .replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
+function formatTime24To12(timeStr: string): string | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(timeStr.trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = match[2];
+  if (!Number.isFinite(hours) || hours < 0 || hours > 23) return null;
+  const suffix = hours >= 12 ? "PM" : "AM";
+  const h12 = hours % 12 === 0 ? 12 : hours % 12;
+  return `${h12}:${minutes} ${suffix}`;
+}
+
+function formatOpenHours(openHours?: string | null): string | null {
+  if (!openHours || !openHours.trim()) return null;
+  const parts = openHours.split(/[-–]/);
+  if (parts.length !== 2) return openHours.trim();
+  const start = formatTime24To12(parts[0]);
+  const end = formatTime24To12(parts[1]);
+  if (start && end) return `${start} – ${end}`;
+  return openHours.trim();
+}
+
+function isRestaurantOpenNow(restaurant: Restaurant): boolean {
+  if (restaurant.open_hours && restaurant.open_hours.trim()) {
+    const parts = restaurant.open_hours.split(/[-–]/);
+    if (parts.length === 2) {
+      const startMatch = /^(\d{1,2}):(\d{2})$/.exec(parts[0].trim());
+      const endMatch = /^(\d{1,2}):(\d{2})$/.exec(parts[1].trim());
+
+      if (startMatch && endMatch) {
+        const startMins = Number(startMatch[1]) * 60 + Number(startMatch[2]);
+        const endMins = Number(endMatch[1]) * 60 + Number(endMatch[2]);
+
+        const istParts = new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Asia/Kolkata",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        }).formatToParts(new Date());
+
+        const hour = Number(istParts.find((p) => p.type === "hour")?.value ?? 0) % 24;
+        const minute = Number(istParts.find((p) => p.type === "minute")?.value ?? 0);
+        const nowMins = hour * 60 + minute;
+
+        // Overnight range (e.g., 18:00 - 02:00)
+        if (endMins < startMins) {
+          return nowMins >= startMins || nowMins < endMins;
+        }
+        // Standard same-day range (e.g., 09:00 - 22:00)
+        return nowMins >= startMins && nowMins < endMins;
+      }
+    }
+  }
+
+  return restaurant.is_open !== false;
+}
+
+const DISH_ALLERGEN_LABELS: Record<string, string> = {
+  dairy: "Dairy",
+  egg: "Egg",
+  gluten: "Gluten",
+  peanut: "Peanuts",
+  shellfish: "Shellfish",
+  soy: "Soy",
+  tree_nut: "Tree nuts",
+};
+
+function formatDishAllergenInfo(dish: Dish): string {
+  const list = Array.isArray(dish.allergens)
+    ? dish.allergens.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+    : [];
+
+  if (list.length > 0) {
+    const names = list.map((key) => {
+      const normalized = key.trim().toLowerCase();
+      return DISH_ALLERGEN_LABELS[normalized] ?? key.replaceAll("_", " ");
+    });
+    return `Contains: ${names.join(", ")}`;
+  }
+
+  return "Allergen information unavailable";
+}
+
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Something went wrong.";
 }
@@ -132,6 +216,170 @@ function splitValues(value: string) {
     .split(",")
     .map((item) => item.trim())
     .filter(Boolean);
+}
+
+type OptionItem = {
+  value: string;
+  label: string;
+};
+
+const DIETARY_OPTIONS: OptionItem[] = [
+  { value: "vegetarian", label: "Vegetarian" },
+  { value: "eggetarian", label: "Eggetarian" },
+  { value: "non-vegetarian", label: "Non-vegetarian" },
+  { value: "jain", label: "Jain" },
+];
+
+const ALLERGEN_OPTIONS: OptionItem[] = [
+  { value: "dairy", label: "Dairy" },
+  { value: "egg", label: "Egg" },
+  { value: "gluten", label: "Gluten" },
+  { value: "peanut", label: "Peanut" },
+  { value: "shellfish", label: "Shellfish" },
+  { value: "soy", label: "Soy" },
+  { value: "tree_nut", label: "Tree nuts" },
+];
+
+const ADDITIONAL_PREF_OPTIONS: OptionItem[] = [
+  { value: "less spicy", label: "Less spicy" },
+  { value: "medium spicy", label: "Medium spicy" },
+  { value: "extra spicy", label: "Extra spicy" },
+  { value: "no onion", label: "No onion" },
+  { value: "no garlic", label: "No garlic" },
+  { value: "less oil", label: "Less oil" },
+  { value: "no msg", label: "No MSG" },
+];
+
+function MultiSelectDropdown({
+  id,
+  options,
+  selected,
+  placeholder,
+  onChange,
+}: {
+  id: string;
+  options: OptionItem[];
+  selected: string[];
+  placeholder: string;
+  onChange: (next: string[]) => void;
+}) {
+  const toggle = (value: string) => {
+    onChange(
+      selected.includes(value)
+        ? selected.filter((item) => item !== value)
+        : [...selected, value],
+    );
+  };
+
+  const labelFor = (value: string) =>
+    options.find((opt) => opt.value === value)?.label ?? value;
+
+  return (
+    <div id={id} style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+      {selected.length > 0 && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
+          {selected.map((value) => (
+            <span
+              key={value}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "0.35rem",
+                padding: "0.3rem 0.65rem",
+                borderRadius: "999px",
+                backgroundColor: "#fff1e4",
+                border: "1px solid #f2c9a0",
+                color: "#7c3f00",
+                fontSize: "0.85rem",
+                fontWeight: 500,
+              }}
+            >
+              {labelFor(value)}
+              <button
+                type="button"
+                onClick={() => toggle(value)}
+                aria-label={`Remove ${labelFor(value)}`}
+                style={{
+                  border: "none",
+                  background: "transparent",
+                  color: "#7c3f00",
+                  cursor: "pointer",
+                  padding: 0,
+                  lineHeight: 1,
+                  fontSize: "0.95rem",
+                }}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      <details
+        style={{
+          border: "1px solid #e6d8c8",
+          borderRadius: "12px",
+          backgroundColor: "#ffffff",
+          padding: "0.6rem 0.85rem",
+        }}
+      >
+        <summary
+          style={{
+            cursor: "pointer",
+            fontSize: "0.95rem",
+            color: selected.length ? "#2b1c11" : "#8a7563",
+            userSelect: "none",
+            listStyle: "none",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+          }}
+        >
+          <span>
+            {selected.length
+              ? `${selected.length} selected`
+              : placeholder}
+          </span>
+          <span aria-hidden="true">▾</span>
+        </summary>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))",
+            gap: "0.45rem",
+            marginTop: "0.75rem",
+            paddingTop: "0.65rem",
+            borderTop: "1px solid #f2e8dc",
+          }}
+        >
+          {options.map((option) => {
+            const isChecked = selected.includes(option.value);
+            return (
+              <label
+                key={option.value}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "0.5rem",
+                  fontSize: "0.9rem",
+                  color: "#2b1c11",
+                  cursor: "pointer",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={isChecked}
+                  onChange={() => toggle(option.value)}
+                />
+                {option.label}
+              </label>
+            );
+          })}
+        </div>
+      </details>
+    </div>
+  );
 }
 
 function RestaurantVisual({ index }: { index: number }) {
@@ -177,9 +425,9 @@ export default function AppShell() {
   const [pageError, setPageError] = useState("");
   const [notice, setNotice] = useState("");
 
-  const [dietaryInput, setDietaryInput] = useState("");
-  const [allergenInput, setAllergenInput] = useState("");
-  const [additionalInput, setAdditionalInput] = useState("");
+  const [dietarySelected, setDietarySelected] = useState<string[]>([]);
+  const [allergenSelected, setAllergenSelected] = useState<string[]>([]);
+  const [additionalSelected, setAdditionalSelected] = useState<string[]>([]);
   const [profileCity, setProfileCity] = useState("");
   const [profileAddress, setProfileAddress] = useState("");
   const [budgetMin, setBudgetMin] = useState("");
@@ -235,16 +483,22 @@ export default function AppShell() {
     const safeProfile = (result || {}) as Profile;
 
     setProfile(safeProfile);
-    setDietaryInput((safeProfile.dietary_preferences || []).join(", "));
-    setAllergenInput((safeProfile.allergens || []).join(", "));
+    setDietarySelected(
+      Array.isArray(safeProfile.dietary_preferences)
+        ? safeProfile.dietary_preferences
+        : [],
+    );
+    setAllergenSelected(
+      Array.isArray(safeProfile.allergens) ? safeProfile.allergens : [],
+    );
 
     const extraNotes = safeProfile.additional_preferences?.notes;
-    setAdditionalInput(
+    setAdditionalSelected(
       Array.isArray(extraNotes)
-        ? extraNotes.join(", ")
-        : typeof extraNotes === "string"
-          ? extraNotes
-          : "",
+        ? extraNotes.filter((item): item is string => typeof item === "string")
+        : typeof extraNotes === "string" && extraNotes.trim()
+          ? splitValues(extraNotes)
+          : [],
     );
     setProfileCity(safeProfile.city || "");
     setProfileAddress(safeProfile.delivery_address || "");
@@ -547,19 +801,18 @@ export default function AppShell() {
           ? profile.additional_preferences
           : {};
 
-      const notes = splitValues(additionalInput);
       const nextAdditional: Record<string, unknown> = {
         ...existingAdditional,
       };
-      if (notes.length > 0) {
-        nextAdditional.notes = notes;
+      if (additionalSelected.length > 0) {
+        nextAdditional.notes = additionalSelected;
       } else {
         delete nextAdditional.notes;
       }
 
       const payload: Profile = {
-        dietary_preferences: splitValues(dietaryInput),
-        allergens: splitValues(allergenInput),
+        dietary_preferences: dietarySelected,
+        allergens: allergenSelected,
         city: profileCity.trim() || null,
         delivery_address: profileAddress.trim() || null,
         budget_min: parsedMin,
@@ -966,25 +1219,33 @@ export default function AppShell() {
                                 </span>
                               </div>
                               <p className="restaurant-meta">
-                                {restaurant.cuisine || "Various cuisines"}
-                                {restaurant.city ? ` · ${restaurant.city}` : ""}
+                              {restaurant.cuisine || "Various cuisines"}
+                              {restaurant.city ? ` · ${restaurant.city}` : ""}
+                            </p>
+                            {formatOpenHours(restaurant.open_hours) && (
+                              <p
+                                className="restaurant-meta"
+                                style={{ marginTop: "0.2rem", fontSize: "0.82rem" }}
+                              >
+                                Hours: {formatOpenHours(restaurant.open_hours)}
                               </p>
-                              <div className="restaurant-card-bottom">
-                                <span className="price-band">
-                                  {restaurant.price_band || "Explore menu"}
-                                </span>
-                                <span
-                                  className={
-                                    restaurant.is_open === false
-                                      ? "closed-label"
-                                      : "open-label"
-                                  }
-                                >
-                                  {restaurant.is_open === false
-                                    ? "Currently closed"
-                                    : "View menu ↗"}
-                                </span>
-                              </div>
+                            )}
+                            <div className="restaurant-card-bottom">
+                              <span className="price-band">
+                                {restaurant.price_band || "Explore menu"}
+                              </span>
+                              <span
+                                className={
+                                  isRestaurantOpenNow(restaurant)
+                                    ? "open-label"
+                                    : "closed-label"
+                                }
+                              >
+                                {isRestaurantOpenNow(restaurant)
+                                  ? "Open now"
+                                  : "Currently closed"}
+                              </span>
+                            </div>
                             </div>
                           </button>
                         ))}
@@ -1004,20 +1265,36 @@ export default function AppShell() {
                     </button>
 
                     <div className="menu-intro">
-                      <div>
-                        <div className="eyebrow">
-                          {selectedRestaurant.cuisine || "RESTAURANT MENU"}
-                        </div>
-                        <h2>{selectedRestaurant.name}</h2>
-                        <p>
-                          {selectedRestaurant.description ||
-                            selectedRestaurant.city}
-                        </p>
+                    <div>
+                      <div className="eyebrow">
+                        {selectedRestaurant.cuisine || "RESTAURANT MENU"}
                       </div>
-                      <div className="menu-rating">
-                        ★ {selectedRestaurant.rating ?? "—"}
-                      </div>
+                      <h2>{selectedRestaurant.name}</h2>
+                      <p>{selectedRestaurant.description || selectedRestaurant.city}</p>
+                      <p
+                        className="restaurant-meta"
+                        style={{ marginTop: "0.35rem", fontSize: "0.88rem" }}
+                      >
+                        <span
+                          className={
+                            isRestaurantOpenNow(selectedRestaurant)
+                              ? "open-label"
+                              : "closed-label"
+                          }
+                        >
+                          {isRestaurantOpenNow(selectedRestaurant)
+                            ? "Open now"
+                            : "Currently closed"}
+                        </span>
+                        {formatOpenHours(selectedRestaurant.open_hours)
+                          ? ` · ${formatOpenHours(selectedRestaurant.open_hours)}`
+                          : ""}
+                      </p>
                     </div>
+                    <div className="menu-rating">
+                      ★ {selectedRestaurant.rating ?? "—"}
+                    </div>
+                  </div>
 
                     <div className="menu-filter-row">
                       <h3>Explore the menu</h3>
@@ -1065,12 +1342,24 @@ export default function AppShell() {
                               </span>
                             </div>
                             <p>
-                              {dish.prep_minutes
-                                ? `${dish.prep_minutes} min preparation`
-                                : "Made fresh"}
-                              {dish.jain_friendly ? " · Jain friendly" : ""}
-                            </p>
-                            <div className="dish-bottom">
+                            {dish.prep_minutes
+                              ? `${dish.prep_minutes} min preparation`
+                              : "Made fresh"}
+                            {dish.jain_friendly ? " · Jain friendly" : ""}
+                          </p>
+                          <p
+                            style={{
+                              fontSize: "0.8rem",
+                              color:
+                                Array.isArray(dish.allergens) && dish.allergens.length > 0
+                                  ? "#9a3412"
+                                  : "#8a7563",
+                              marginTop: "0.2rem",
+                            }}
+                          >
+                            {formatDishAllergenInfo(dish)}
+                          </p>
+                          <div className="dish-bottom">
                               <strong>{money(dish.price)}</strong>
                               {dish.spice_level !== undefined && (
                                 <span className="spice-level">
@@ -1366,37 +1655,40 @@ export default function AppShell() {
                   <div className="form-section-title">Your preferences</div>
 
                   <label className="field-label" htmlFor="dietary">
-                    Dietary preferences
-                  </label>
-                  <input
-                    id="dietary"
-                    value={dietaryInput}
-                    onChange={(event) => setDietaryInput(event.target.value)}
-                    placeholder="e.g. veg, jain, eggetarian"
-                  />
-                  <p className="field-hint">
-                    Separate multiple preferences with commas.
-                  </p>
+                  Dietary preferences
+                </label>
+                <MultiSelectDropdown
+                  id="dietary"
+                  options={DIETARY_OPTIONS}
+                  selected={dietarySelected}
+                  placeholder="Select dietary preferences"
+                  onChange={setDietarySelected}
+                />
 
-                  <label className="field-label" htmlFor="allergens">
-                    Allergens to avoid
-                  </label>
-                  <input
-                    id="allergens"
-                    value={allergenInput}
-                    onChange={(event) => setAllergenInput(event.target.value)}
-                    placeholder="e.g. peanuts, dairy, gluten"
-                  />
+                <label className="field-label" htmlFor="allergens">
+                  Allergens to avoid
+                </label>
+                <MultiSelectDropdown
+                  id="allergens"
+                  options={ALLERGEN_OPTIONS}
+                  selected={allergenSelected}
+                  placeholder="Select allergens to avoid"
+                  onChange={setAllergenSelected}
+                />
 
-                  <label className="field-label" htmlFor="additional">
-                    Additional preferences
-                  </label>
-                  <input
-                    id="additional"
-                    value={additionalInput}
-                    onChange={(event) => setAdditionalInput(event.target.value)}
-                    placeholder="e.g. less spicy, no onion"
-                  />
+                <label className="field-label" htmlFor="additional">
+                  Additional preferences
+                </label>
+                <MultiSelectDropdown
+                  id="additional"
+                  options={ADDITIONAL_PREF_OPTIONS}
+                  selected={additionalSelected}
+                  placeholder="Select additional preferences"
+                  onChange={setAdditionalSelected}
+                />
+                <p className="field-hint">
+                  Any other saved preference keys are preserved automatically.
+                </p>
 
                   <div className="form-section-title">Delivery details</div>
 
