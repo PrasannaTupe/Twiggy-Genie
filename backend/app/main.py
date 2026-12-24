@@ -2,6 +2,7 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+import logging
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,6 +17,13 @@ from app.api.routes.auth import router as auth_router
 from app.api.routes.users import router as users_router
 from app.api.routes.cart import router as cart_router
 from app.api.routes.orders import router as orders_router
+from app.api.routes.chat import router as chat_router
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+    force=True,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +71,7 @@ def create_app() -> FastAPI:
     application.include_router(users_router)
     application.include_router(cart_router)
     application.include_router(orders_router)
+    application.include_router(chat_router)
 
     return application
 

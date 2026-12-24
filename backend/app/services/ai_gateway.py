@@ -46,12 +46,53 @@ _prompt_cache: dict[str, PromptCacheEntry] = {}
 _prompt_cache_lock = asyncio.Lock()
 
 
-async def get_system_prompt(prompt_key: str) -> tuple[str, int]:
+def get_model_ladder(prompt_key: str) -> list[str]:
     """
-    Fetch the latest active prompt from Supabase.
+    Return the preferred model followed by its fallback.
 
-    Prompts are cached for the configured TTL.
+    Only uses the two configured model IDs.
     """
+
+    if prompt_key == "interpretation_agent":
+        candidates = [
+            "nvidia/nemotron-3.5-lightning:free",
+            settings.openrouter_interpretation_model,
+            "google/gemma-4-26b-a4b-it:free",
+            "liquid/lfm-3-1.7b:free",
+            "z-ai/glm-5.3:free",
+            "~z-ai/glm-latest:free",
+            "openrouter/free",
+            settings.openrouter_answer_model,
+        ]
+
+    elif prompt_key == "answer_agent":
+        candidates = [
+            "nvidia/nemotron-3.5-lightning:free",
+            settings.openrouter_answer_model,
+            "z-ai/glm-5.3:free",
+            "~z-ai/glm-latest:free",
+            "nvidia/nemotron-3-ultra-550b-a55b:free",
+            "nvidia/nemotron-3.5-super-vl:free",
+            "particle-ai/particle-1:free",
+            "liquid/lfm-3-1.7b:free",
+            "openrouter/free",
+            settings.openrouter_interpretation_model,
+        ]
+
+    else:
+        candidates = [settings.openrouter_model]
+
+    # Remove empty values and duplicate model IDs.
+    return list(dict.fromkeys(
+        model.strip()
+        for model in candidates
+        if isinstance(model, str) and model.strip()
+    ))
+
+
+async def get_system_prompt(prompt_key: str) -> tuple[str, int]:
+    """Fetch the latest active prompt from Supabase, using a TTL cache."""
+
     prompt_key = prompt_key.strip()
 
     if not prompt_key:
@@ -78,6 +119,7 @@ async def get_system_prompt(prompt_key: str) -> tuple[str, int]:
                 .execute()
             )
         )
+
     except Exception as exc:
         logger.exception("Failed to retrieve prompt '%s'.", prompt_key)
         raise AIGatewayError(
@@ -117,6 +159,64 @@ async def get_system_prompt(prompt_key: str) -> tuple[str, int]:
     return content, version
 
 
+def _should_fallback(status_code: int) -> bool:
+    """Determine whether another model should be attempted."""
+
+    return (
+        status_code == 404
+        or status_code == 429
+        or 500 <= status_code <= 599
+    )
+
+
+async def _request_model(
+    client: httpx.AsyncClient,
+    *,
+    model: str,
+    prompt_key: str,
+    messages: list[dict[str, Any]],
+    temperature: float,
+    max_tokens: int | None,
+    response_format: dict[str, Any] | None,
+) -> dict[str, Any]:
+
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+    }
+
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+
+    if response_format is not None:
+        payload["response_format"] = response_format
+
+        if (
+            prompt_key == "answer_agent"
+            and response_format.get("type") == "json_schema"
+        ):
+            payload["provider"] = {
+                "require_parameters": True,
+            }
+
+    headers = {
+        "Authorization": f"Bearer {settings.openrouter_api_key}",
+        "Content-Type": "application/json",
+        "X-Title": settings.app_name,
+    }
+
+    response = await client.post(
+        f"{settings.openrouter_base_url.rstrip('/')}/chat/completions",
+        headers=headers,
+        json=payload,
+    )
+
+    response.raise_for_status()
+
+    return response.json()
+
+
 async def call_ai(
     prompt_key: str,
     messages: list[dict[str, Any]],
@@ -126,24 +226,19 @@ async def call_ai(
     response_format: dict[str, Any] | None = None,
 ) -> AICompletion:
     """
-    Call OpenRouter using a named system prompt.
+    Call OpenRouter using a named Supabase system prompt.
 
-    All AI agents should use this function instead of calling
-    OpenRouter directly.
-
-    Args:
-        prompt_key: Active prompt name stored in Supabase.
-        messages: Conversation messages, excluding the system prompt.
-        temperature: Model response temperature.
-        max_tokens: Optional maximum response token count.
-        response_format: Optional OpenAI-compatible response format,
-            e.g. {"type": "json_object"}.
+    Tries the preferred model first and then the configured fallback.
     """
+
     if not messages:
         raise ValueError("At least one conversation message is required.")
 
     if not 0 <= temperature <= 2:
         raise ValueError("Temperature must be between 0 and 2.")
+
+    if max_tokens is not None and max_tokens <= 0:
+        raise ValueError("max_tokens must be greater than zero.")
 
     system_prompt, prompt_version = await get_system_prompt(prompt_key)
 
@@ -155,102 +250,134 @@ async def call_ai(
         *messages,
     ]
 
-    payload: dict[str, Any] = {
-        "model": settings.openrouter_model,
-        "messages": request_messages,
-        "temperature": temperature,
-    }
+    model_ladder = get_model_ladder(prompt_key)
 
-    if max_tokens is not None:
-        if max_tokens <= 0:
-            raise ValueError("max_tokens must be greater than zero.")
-        payload["max_tokens"] = max_tokens
+    if not model_ladder:
+        raise AIGatewayError("No AI models are configured.")
 
-    if response_format is not None:
-        payload["response_format"] = response_format
+    last_error: Exception | None = None
 
-    headers = {
-        "Authorization": f"Bearer {settings.openrouter_api_key}",
-        "Content-Type": "application/json",
-        "X-Title": settings.app_name,
-    }
+    async with httpx.AsyncClient(
+        timeout=settings.ai_request_timeout
+    ) as client:
 
-    try:
-        async with httpx.AsyncClient(
-            timeout=settings.ai_request_timeout
-        ) as client:
-            response = await client.post(
-                f"{settings.openrouter_base_url.rstrip('/')}/chat/completions",
-                headers=headers,
-                json=payload,
+        for index, model in enumerate(model_ladder):
+            logger.info(
+                "[AI] Attempting model %s/%s | Agent: %s | Model: %s",
+                index + 1,
+                len(model_ladder),
+                prompt_key,
+                model,
             )
 
-        response.raise_for_status()
-        data = response.json()
+            try:
+                data = await _request_model(
+                    client,
+                    model=model,
+                    prompt_key=prompt_key,
+                    messages=request_messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    response_format=response_format,
+                )
 
-    except httpx.TimeoutException as exc:
-        logger.warning("OpenRouter request timed out.")
-        raise OpenRouterError(
-            "The AI request timed out. Please try again."
-        ) from exc
+                choices = data.get("choices", [])
 
-    except httpx.HTTPStatusError as exc:
-        status_code = exc.response.status_code
+                if not choices:
+                    raise OpenRouterError(
+                        "OpenRouter returned no completion choices."
+                    )
 
-        logger.error(
-            "OpenRouter returned HTTP %s: %s",
-            status_code,
-            exc.response.text[:1000],
-        )
+                content = choices[0]["message"]["content"]
 
-        raise OpenRouterError(
-            f"OpenRouter request failed with status {status_code}."
-        ) from exc
+                if not isinstance(content, str) or not content.strip():
+                    raise OpenRouterError(
+                        "OpenRouter returned an empty response."
+                    )
 
-    except httpx.RequestError as exc:
-        logger.exception("Could not connect to OpenRouter.")
-        raise OpenRouterError(
-            "Could not connect to the AI service."
-        ) from exc
+                actual_model = data.get("model", model)
 
-    except ValueError as exc:
-        logger.exception("OpenRouter returned invalid JSON.")
-        raise OpenRouterError(
-            "The AI service returned an invalid response."
-        ) from exc
+                logger.info(
+                    "[AI] Successful response | Agent: %s | Model: %s",
+                    prompt_key,
+                    actual_model,
+                )
 
-    try:
-        choices = data.get("choices", [])
+                if index > 0:
+                    logger.warning(
+                        "[AI] Fallback succeeded | Agent: %s | Model: %s",
+                        prompt_key,
+                        actual_model,
+                    )
 
-        if not choices:
-            raise ValueError("No completion choices returned.")
+                return AICompletion(
+                    content=content,
+                    model=actual_model,
+                    prompt_key=prompt_key,
+                    prompt_version=prompt_version,
+                    usage=data.get("usage"),
+                )
 
-        content = choices[0]["message"]["content"]
+            except httpx.HTTPStatusError as exc:
+                status_code = exc.response.status_code
 
-        if not isinstance(content, str) or not content.strip():
-            raise ValueError("The AI response was empty.")
+                logger.error(
+                    "[AI] Model failed | Agent: %s | Model: %s | "
+                    "HTTP: %s | Response: %s",
+                    prompt_key,
+                    model,
+                    status_code,
+                    exc.response.text[:1000],
+                )
 
-        return AICompletion(
-            content=content,
-            model=data.get("model", settings.openrouter_model),
-            prompt_key=prompt_key,
-            prompt_version=prompt_version,
-            usage=data.get("usage"),
-        )
+                if not _should_fallback(status_code):
+                    raise OpenRouterError(
+                        f"OpenRouter request failed with status {status_code}."
+                    ) from exc
 
-    except (KeyError, IndexError, TypeError, ValueError) as exc:
-        logger.exception("Unexpected OpenRouter response structure.")
-        raise OpenRouterError(
-            "The AI service returned an unexpected response."
-        ) from exc
+                last_error = exc
+
+            except (httpx.TimeoutException, httpx.RequestError) as exc:
+                logger.warning(
+                    "[AI] Model connection failed | Agent: %s | Model: %s | "
+                    "Error: %s",
+                    prompt_key,
+                    model,
+                    str(exc),
+                )
+
+                last_error = exc
+
+            except OpenRouterError as exc:
+                logger.warning(
+                    "[AI] Invalid model response | Agent: %s | Model: %s",
+                    prompt_key,
+                    model,
+                )
+                last_error = exc
+
+            if index < len(model_ladder) - 1:
+                logger.warning(
+                    "[AI] Falling back | Agent: %s | Next model: %s",
+                    prompt_key,
+                    model_ladder[index + 1],
+                )
+
+    logger.error(
+        "[AI] All configured models failed | Agent: %s",
+        prompt_key,
+    )
+
+    raise OpenRouterError(
+        "All configured AI models failed. Please try again shortly."
+    ) from last_error
 
 
-async def invalidate_prompt_cache(prompt_key: str | None = None) -> None:
-    """
-    Invalidate one cached prompt or all cached prompts.
+async def invalidate_prompt_cache(
+    prompt_key: str | None = None,
+) -> None:
+    """Invalidate one cached prompt or all cached prompts."""
 
-    Useful after updating prompts in Supabase.
-    """
     async with _prompt_cache_lock:
         if prompt_key is None:
             _prompt_cache.clear()

@@ -5,10 +5,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from app.schemas.ai import InterpretationResult
-from app.services.ai_gateway import (
-    AIGatewayError,
-    call_ai,
-)
+from app.services.ai_gateway import AIGatewayError, call_ai
 from app.services.tool_registry import get_tool_catalogue
 
 
@@ -16,22 +13,61 @@ logger = logging.getLogger(__name__)
 
 
 class InterpretationError(Exception):
-    """Raised when the interpretation agent cannot produce valid output."""
+    """Raised when the Interpretation Agent cannot produce valid output."""
+
+
+INTERPRETATION_RESPONSE_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "interpretation_result",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "tool_call",
+                        "clarification",
+                        "direct_response",
+                    ],
+                },
+                "tool_name": {
+                    "type": ["string", "null"],
+                },
+                "arguments": {
+                    "type": "object",
+                    "additionalProperties": True,
+                },
+                "message": {
+                    "type": ["string", "null"],
+                },
+            },
+            "required": [
+                "action",
+                "tool_name",
+                "arguments",
+                "message",
+            ],
+            "additionalProperties": False,
+        },
+    },
+}
 
 
 async def interpret_message(
     user_message: str,
     conversation_history: list[dict[str, Any]] | None = None,
+    *,
+    append_user_message: bool = True,
 ) -> InterpretationResult:
     """
     Interpret a user's message and return a validated decision.
 
-    conversation_history contains previous messages in OpenAI format.
-    The current user message is appended here.
-
-    The available backend tools are supplied dynamically from the
-    registered tool catalogue.
+    When append_user_message is False, the caller has already included
+    the current user message in conversation_history.
     """
+
     user_message = user_message.strip()
 
     if not user_message:
@@ -53,11 +89,13 @@ async def interpret_message(
             "content": tool_context,
         },
         *(conversation_history or []),
-        {
+    ]
+
+    if append_user_message:
+        messages.append({
             "role": "user",
             "content": user_message,
-        },
-    ]
+        })
 
     try:
         completion = await call_ai(
@@ -66,7 +104,9 @@ async def interpret_message(
             temperature=0,
             response_format={"type": "json_object"},
         )
+
     except AIGatewayError as exc:
+        logger.exception("Interpretation Agent gateway request failed.")
         raise InterpretationError(
             "Could not interpret the user's message."
         ) from exc
@@ -74,12 +114,11 @@ async def interpret_message(
     try:
         raw_result = json.loads(completion.content)
         result = InterpretationResult.model_validate(raw_result)
-
         return result
 
     except (json.JSONDecodeError, ValidationError) as exc:
         logger.warning(
-            "Interpretation Agent returned invalid JSON or contract data: %s",
+            "Interpretation Agent returned invalid contract data: %s",
             str(exc),
         )
 

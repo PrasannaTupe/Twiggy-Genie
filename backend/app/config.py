@@ -1,4 +1,3 @@
-
 from functools import lru_cache
 from pathlib import Path
 
@@ -6,7 +5,6 @@ from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-# Always load the backend's own .env file.
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 ENV_FILE = BACKEND_DIR / ".env"
 
@@ -37,7 +35,14 @@ class Settings(BaseSettings):
     # OpenRouter
     openrouter_api_key: str
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
+
+    # Fallback model for other agents
     openrouter_model: str = "openrouter/free"
+
+    # Dedicated agent models
+    openrouter_interpretation_model: str = "google/gemma-4-31b-it:free"
+    openrouter_answer_model: str = "z-ai/glm-5.3:free"
+
     ai_request_timeout: int = 45
     ai_max_tool_rounds: int = 5
 
