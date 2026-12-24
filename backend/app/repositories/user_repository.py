@@ -67,24 +67,39 @@ def get_user_profile(
     clerk_user_id: str,
     client: Client | None = None,
 ) -> dict[str, Any]:
-    """Retrieve the authenticated user's profile."""
+    """Retrieve or create the authenticated user's profile."""
     db = client or get_supabase_client()
 
+    if not clerk_user_id or not clerk_user_id.strip():
+        raise HTTPException(
+            status_code=401,
+            detail="Authenticated user ID is required.",
+        )
+
+    # Ensure this user has a profile.
+    # ignore_duplicates preserves any existing preferences.
+    db.table("user_profiles").upsert(
+        {"user_id": clerk_user_id},
+        on_conflict="user_id",
+        ignore_duplicates=True,
+    ).execute()
+
+    # Use a normal list response instead of .single().
     response = (
         db.table("user_profiles")
         .select("*")
         .eq("user_id", clerk_user_id)
-        .single()
+        .limit(1)
         .execute()
     )
 
     if not response.data:
         raise HTTPException(
-            status_code=404,
-            detail="User profile not found.",
+            status_code=500,
+            detail="Could not create or retrieve user profile.",
         )
 
-    return response.data
+    return response.data[0]
 
 
 def update_user_profile(

@@ -306,6 +306,94 @@ const ADDITIONAL_PREF_OPTIONS: OptionItem[] = [
   { value: "no msg", label: "No MSG" },
 ];
 
+const SPICE_FILTER_OPTIONS: OptionItem[] = [
+  { value: "0", label: "No spice (0)" },
+  { value: "1", label: "Very mild (1)" },
+  { value: "2", label: "Mild (2)" },
+  { value: "3", label: "Medium (3)" },
+  { value: "4", label: "Spicy (4)" },
+  { value: "5", label: "Very spicy (5)" },
+];
+
+const DISH_RATING_OPTIONS: OptionItem[] = [
+  { value: "4.5", label: "4.5+ ★" },
+  { value: "4.0", label: "4.0+ ★" },
+  { value: "3.5", label: "3.5+ ★" },
+  { value: "3.0", label: "3.0+ ★" },
+];
+
+function FilterDropdown({
+  label,
+  valueLabel,
+  active,
+  children,
+}: {
+  label: string;
+  valueLabel?: string;
+  active?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <div style={{ position: "relative", display: "inline-block" }}>
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "0.4rem",
+          padding: "0.45rem 0.9rem",
+          borderRadius: "999px",
+          border: active ? "1px solid #f97316" : "1px solid #e6d8c8",
+          backgroundColor: active ? "#fff1e4" : "#ffffff",
+          color: active ? "#c2410c" : "#2b1c11",
+          fontSize: "0.88rem",
+          fontWeight: active ? 600 : 500,
+          cursor: "pointer",
+          whiteSpace: "nowrap",
+        }}
+      >
+        <span>{valueLabel ? `${label}: ${valueLabel}` : label}</span>
+        <span style={{ fontSize: "0.7rem", opacity: 0.7 }} aria-hidden="true">
+          {open ? "▴" : "▾"}
+        </span>
+      </button>
+
+      {open && (
+        <>
+          <div
+            onClick={() => setOpen(false)}
+            style={{ position: "fixed", inset: 0, zIndex: 40 }}
+          />
+          <div
+            style={{
+              position: "absolute",
+              top: "calc(100% + 0.4rem)",
+              left: 0,
+              zIndex: 50,
+              minWidth: "190px",
+              maxHeight: "260px",
+              overflowY: "auto",
+              padding: "0.65rem 0.85rem",
+              borderRadius: "14px",
+              border: "1px solid #e6d8c8",
+              backgroundColor: "#ffffff",
+              boxShadow: "0 12px 30px rgba(24, 16, 10, 0.14)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "0.45rem",
+            }}
+          >
+            {children}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function MultiSelectDropdown({
   id,
   options,
@@ -489,6 +577,10 @@ export default function AppShell() {
   const [currentPage, setCurrentPage] = useState(1);
   const [restaurantsLoading, setRestaurantsLoading] = useState(false);
   const [vegFilter, setVegFilter] = useState("all");
+  const [jainOnlyFilter, setJainOnlyFilter] = useState(false);
+  const [dishSpiceFilter, setDishSpiceFilter] = useState("all");
+  const [dishRatingFilter, setDishRatingFilter] = useState("all");
+  const [excludedDishAllergens, setExcludedDishAllergens] = useState<string[]>([]);
 
   const [loading, setLoading] = useState(false);
   const [pageError, setPageError] = useState("");
@@ -730,10 +822,41 @@ export default function AppShell() {
 
   const filteredDishes = useMemo(() => {
     return dishes.filter((dish) => {
-      if (vegFilter === "all") return true;
-      return dish.veg_type?.toLowerCase() === vegFilter;
+      if (vegFilter !== "all" && dish.veg_type?.toLowerCase() !== vegFilter) {
+        return false;
+      }
+      if (jainOnlyFilter && !dish.jain_friendly) {
+        return false;
+      }
+      if (
+        dishSpiceFilter !== "all" &&
+        Number(dish.spice_level) !== Number(dishSpiceFilter)
+      ) {
+        return false;
+      }
+      if (
+        dishRatingFilter !== "all" &&
+        Number(dish.rating ?? 0) < Number(dishRatingFilter)
+      ) {
+        return false;
+      }
+      if (excludedDishAllergens.length > 0 && Array.isArray(dish.allergens)) {
+        const lowerDishAllergens = dish.allergens.map((a) => a.toLowerCase());
+        const hasExcluded = excludedDishAllergens.some((ex) =>
+          lowerDishAllergens.includes(ex.toLowerCase()),
+        );
+        if (hasExcluded) return false;
+      }
+      return true;
     });
-  }, [dishes, vegFilter]);
+  }, [
+    dishes,
+    vegFilter,
+    jainOnlyFilter,
+    dishSpiceFilter,
+    dishRatingFilter,
+    excludedDishAllergens,
+  ]);
 
   const cartCount =
     cart?.items?.reduce((total, item) => total + Number(item.quantity || 0), 0) ||
@@ -743,6 +866,10 @@ export default function AppShell() {
     setSelectedRestaurant(restaurant);
     setDishes([]);
     setVegFilter("all");
+    setJainOnlyFilter(false);
+    setDishSpiceFilter("all");
+    setDishRatingFilter("all");
+    setExcludedDishAllergens([]);
     setPageError("");
     setLoading(true);
 
@@ -1497,6 +1624,54 @@ export default function AppShell() {
                         </div>
                       </div>
 
+                      <div className="restaurant-grid">
+                        {filteredRestaurants.map((restaurant, index) => (
+                          <button
+                            className="restaurant-card"
+                            key={restaurant.id}
+                            onClick={() => openRestaurant(restaurant)}
+                          >
+                            <RestaurantVisual index={index} />
+                            <div className="restaurant-card-body">
+                              <div className="restaurant-card-top">
+                                <h3>{restaurant.name}</h3>
+                                <span className="rating">
+                                  ★ {restaurant.rating ?? "—"}
+                                </span>
+                              </div>
+                              <p className="restaurant-meta">
+                              {restaurant.cuisine || "Various cuisines"}
+                              {restaurant.city ? ` · ${restaurant.city}` : ""}
+                            </p>
+                            {formatOpenHours(restaurant.open_hours) && (
+                              <p
+                                className="restaurant-meta"
+                                style={{ marginTop: "0.2rem", fontSize: "0.82rem" }}
+                              >
+                                Hours: {formatOpenHours(restaurant.open_hours)}
+                              </p>
+                            )}
+                            <div className="restaurant-card-bottom">
+                              <span className="price-band">
+                                {restaurant.price_band || "Explore menu"}
+                              </span>
+                              <span
+                                className={
+                                  isRestaurantOpenNow(restaurant)
+                                    ? "open-label"
+                                    : "closed-label"
+                                }
+                              >
+                                {isRestaurantOpenNow(restaurant)
+                                  ? "Open now"
+                                  : "Currently closed"}
+                              </span>
+                            </div>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+
                       {!restaurantsLoading && totalMatchingRestaurants > 0 && totalPages > 1 && (
                       <nav
                         aria-label="Restaurant pagination"
@@ -1573,54 +1748,7 @@ export default function AppShell() {
                         </button>
                       </nav>
                     )}
-
-                      <div className="restaurant-grid">
-                        {filteredRestaurants.map((restaurant, index) => (
-                          <button
-                            className="restaurant-card"
-                            key={restaurant.id}
-                            onClick={() => openRestaurant(restaurant)}
-                          >
-                            <RestaurantVisual index={index} />
-                            <div className="restaurant-card-body">
-                              <div className="restaurant-card-top">
-                                <h3>{restaurant.name}</h3>
-                                <span className="rating">
-                                  ★ {restaurant.rating ?? "—"}
-                                </span>
-                              </div>
-                              <p className="restaurant-meta">
-                              {restaurant.cuisine || "Various cuisines"}
-                              {restaurant.city ? ` · ${restaurant.city}` : ""}
-                            </p>
-                            {formatOpenHours(restaurant.open_hours) && (
-                              <p
-                                className="restaurant-meta"
-                                style={{ marginTop: "0.2rem", fontSize: "0.82rem" }}
-                              >
-                                Hours: {formatOpenHours(restaurant.open_hours)}
-                              </p>
-                            )}
-                            <div className="restaurant-card-bottom">
-                              <span className="price-band">
-                                {restaurant.price_band || "Explore menu"}
-                              </span>
-                              <span
-                                className={
-                                  isRestaurantOpenNow(restaurant)
-                                    ? "open-label"
-                                    : "closed-label"
-                                }
-                              >
-                                {isRestaurantOpenNow(restaurant)
-                                  ? "Open now"
-                                  : "Currently closed"}
-                              </span>
-                            </div>
-                            </div>
-                          </button>
-                        ))}
-                      </div>
+                    
                     </section>
                   </>
                 ) : (
@@ -1667,18 +1795,113 @@ export default function AppShell() {
                     </div>
                   </div>
 
-                    <div className="menu-filter-row">
+                    <div
+                      className="menu-filter-row"
+                      style={{ flexWrap: "wrap", gap: "0.75rem", alignItems: "center" }}
+                    >
                       <h3>Explore the menu</h3>
-                      <select
-                        value={vegFilter}
-                        onChange={(event) => setVegFilter(event.target.value)}
-                        aria-label="Filter dishes by food type"
+                      <div
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          alignItems: "center",
+                          gap: "0.5rem",
+                        }}
                       >
-                        <option value="all">All dishes</option>
-                        <option value="veg">Vegetarian</option>
-                        <option value="egg">Contains egg</option>
-                        <option value="nonveg">Non-vegetarian</option>
-                      </select>
+                        <select
+                          value={vegFilter}
+                          onChange={(event) => setVegFilter(event.target.value)}
+                          aria-label="Filter dishes by food type"
+                        >
+                          <option value="all">All types</option>
+                          <option value="veg">Vegetarian</option>
+                          <option value="egg">Contains egg</option>
+                          <option value="nonveg">Non-vegetarian</option>
+                        </select>
+
+                        <select
+                          value={dishSpiceFilter}
+                          onChange={(event) => setDishSpiceFilter(event.target.value)}
+                          aria-label="Filter dishes by spice level"
+                        >
+                          <option value="all">Any spice</option>
+                          {SPICE_FILTER_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+
+                        <select
+                          value={dishRatingFilter}
+                          onChange={(event) => setDishRatingFilter(event.target.value)}
+                          aria-label="Filter dishes by minimum rating"
+                        >
+                          <option value="all">Any rating</option>
+                          {DISH_RATING_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+
+                        <FilterDropdown
+                          label="Avoid allergens"
+                          valueLabel={
+                            excludedDishAllergens.length
+                              ? `${excludedDishAllergens.length} selected`
+                              : undefined
+                          }
+                          active={excludedDishAllergens.length > 0}
+                        >
+                          {ALLERGEN_OPTIONS.map((opt) => {
+                            const checked = excludedDishAllergens.includes(opt.value);
+                            return (
+                              <label
+                                key={opt.value}
+                                style={{ display: "flex", alignItems: "center", gap: "0.5rem", fontSize: "0.86rem", cursor: "pointer", color: "#2b1c11" }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setExcludedDishAllergens((prev) =>
+                                      checked
+                                        ? prev.filter((item) => item !== opt.value)
+                                        : [...prev, opt.value],
+                                    )
+                                  }
+                                />
+                                {opt.label}
+                              </label>
+                            );
+                          })}
+                        </FilterDropdown>
+
+                        <label
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "0.4rem",
+                            padding: "0.4rem 0.85rem",
+                            borderRadius: "999px",
+                            border: jainOnlyFilter ? "1px solid #f97316" : "1px solid #e6d8c8",
+                            backgroundColor: jainOnlyFilter ? "#fff1e4" : "#ffffff",
+                            color: jainOnlyFilter ? "#c2410c" : "#2b1c11",
+                            fontSize: "0.85rem",
+                            fontWeight: jainOnlyFilter ? 600 : 500,
+                            cursor: "pointer",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={jainOnlyFilter}
+                            onChange={(event) => setJainOnlyFilter(event.target.checked)}
+                          />
+                          Jain friendly
+                        </label>
+                      </div>
                     </div>
 
                     {loading && (

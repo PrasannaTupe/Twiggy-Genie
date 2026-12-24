@@ -4,7 +4,6 @@ from typing import Any
 from fastapi import APIRouter, Depends
 
 from app.api.dependencies.auth import get_current_user
-from app.repositories.user_repository import sync_clerk_user
 
 router = APIRouter(prefix="/api/users", tags=["Users"])
 from app.repositories.user_repository import (
@@ -31,8 +30,15 @@ def get_my_user(
 def get_my_profile(
     claims: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Return the authenticated user's profile."""
-    return get_user_profile(claims["sub"])
+    """Ensure the authenticated user exists before returning their profile."""
+    clerk_user_id = claims["sub"]
+
+    sync_clerk_user(
+        clerk_user_id=clerk_user_id,
+        claims=claims,
+    )
+
+    return get_user_profile(clerk_user_id)
 
 
 @router.patch("/me/profile")

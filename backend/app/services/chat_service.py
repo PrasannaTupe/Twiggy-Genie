@@ -24,6 +24,7 @@ from app.services.interpretation_agent import (
 )
 from app.services.tool_registry import execute_tool
 
+from app.services.profile_context_service import get_ai_profile_context
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,8 @@ async def process_chat_message(
             status_code=422,
             detail="Message cannot be empty.",
         )
+
+    profile_context = get_ai_profile_context(user_id)
 
     if conversation_id is None:
         conversation = start_conversation(
@@ -80,6 +83,7 @@ async def process_chat_message(
         interpretation = await interpret_message(
             user_message=message,
             conversation_history=history,
+            profile_context=profile_context,
         )
 
         logger.info(
@@ -187,6 +191,7 @@ async def process_chat_message(
                 user_message=message,
                 conversation_history=interpretation_history,
                 append_user_message=False,
+                profile_context=profile_context,
             )
 
         if interpretation.action in {"clarification", "direct_response"}:
@@ -206,6 +211,7 @@ async def process_chat_message(
             conversation_history=history,
             tool_results=tool_results,
             interpretation_message=interpretation_message,
+            profile_context=profile_context,
         )
 
     except AnswerAgentError as exc:
