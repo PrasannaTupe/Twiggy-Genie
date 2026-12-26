@@ -1,6 +1,5 @@
 
 import asyncio
-import logging
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -9,9 +8,6 @@ import httpx
 
 from app.config import settings
 from app.db.supabase import get_supabase_client
-
-
-logger = logging.getLogger(__name__)
 
 
 class AIGatewayError(Exception):
@@ -48,9 +44,8 @@ _prompt_cache_lock = asyncio.Lock()
 
 def get_model_ladder(prompt_key: str) -> list[str]:
     """
-    Return the preferred model followed by its fallback.
-
-    Only uses the two configured model IDs.
+    Return the existing preferred model followed by its fallbacks.
+    Model order is unchanged.
     """
 
     if prompt_key == "interpretation_agent":
@@ -82,7 +77,6 @@ def get_model_ladder(prompt_key: str) -> list[str]:
     else:
         candidates = [settings.openrouter_model]
 
-    # Remove empty values and duplicate model IDs.
     return list(dict.fromkeys(
         model.strip()
         for model in candidates
@@ -121,7 +115,10 @@ async def get_system_prompt(prompt_key: str) -> tuple[str, int]:
         )
 
     except Exception as exc:
-        logger.exception("Failed to retrieve prompt '%s'.", prompt_key)
+        print(
+            f"[AI] Failed to retrieve system prompt "
+            f"| Agent: {prompt_key} | Error: {exc}"
+        )
         raise AIGatewayError(
             f"Could not retrieve system prompt '{prompt_key}'."
         ) from exc
@@ -159,20 +156,11 @@ async def get_system_prompt(prompt_key: str) -> tuple[str, int]:
     return content, version
 
 
-def _should_fallback(status_code: int) -> bool:
-    """Determine whether another model should be attempted."""
-
-    return (
-        status_code == 404
-        or status_code == 429
-        or 500 <= status_code <= 599
-    )
-
-
 async def _request_model(
     client: httpx.AsyncClient,
     *,
     model: str,
+    api_key: str,
     prompt_key: str,
     messages: list[dict[str, Any]],
     temperature: float,
@@ -201,7 +189,7 @@ async def _request_model(
             }
 
     headers = {
-        "Authorization": f"Bearer {settings.openrouter_api_key}",
+        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
         "X-Title": settings.app_name,
     }
@@ -228,7 +216,12 @@ async def call_ai(
     """
     Call OpenRouter using a named Supabase system prompt.
 
-    Tries the preferred model first and then the configured fallback.
+    For each model:
+      1. Try API key 1.
+      2. If unsuccessful, retry the same model with API key 2.
+      3. Only if both fail, move to the next model.
+
+    Return immediately on the first successful response.
     """
 
     if not messages:
@@ -239,6 +232,20 @@ async def call_ai(
 
     if max_tokens is not None and max_tokens <= 0:
         raise ValueError("max_tokens must be greater than zero.")
+
+    api_keys = [
+        settings.openrouter_api_key1,
+        settings.openrouter_api_key2,
+    ]
+
+    api_keys = [
+        key.strip()
+        for key in api_keys
+        if isinstance(key, str) and key.strip()
+    ]
+
+    if not api_keys:
+        raise AIGatewayError("No OpenRouter API keys are configured.")
 
     system_prompt, prompt_version = await get_system_prompt(prompt_key)
 
@@ -261,115 +268,142 @@ async def call_ai(
         timeout=settings.ai_request_timeout
     ) as client:
 
-        for index, model in enumerate(model_ladder):
-            logger.info(
-                "[AI] Attempting model %s/%s | Agent: %s | Model: %s",
-                index + 1,
-                len(model_ladder),
-                prompt_key,
-                model,
+        for model_index, model in enumerate(model_ladder):
+
+            print(
+                f"\n[AI] Model {model_index + 1}/{len(model_ladder)}"
+                f" | Agent: {prompt_key}"
+                f" | Model: {model}"
             )
 
-            try:
-                data = await _request_model(
-                    client,
-                    model=model,
-                    prompt_key=prompt_key,
-                    messages=request_messages,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    response_format=response_format,
+            model_succeeded = False
+
+            for key_index, api_key in enumerate(api_keys):
+
+                print(
+                    f"[AI] Trying API key {key_index + 1}/{len(api_keys)}"
+                    f" | Agent: {prompt_key}"
+                    f" | Model: {model}"
                 )
 
-                choices = data.get("choices", [])
-
-                if not choices:
-                    raise OpenRouterError(
-                        "OpenRouter returned no completion choices."
+                try:
+                    data = await _request_model(
+                        client,
+                        model=model,
+                        api_key=api_key,
+                        prompt_key=prompt_key,
+                        messages=request_messages,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        response_format=response_format,
                     )
 
-                content = choices[0]["message"]["content"]
+                    choices = data.get("choices", [])
 
-                if not isinstance(content, str) or not content.strip():
-                    raise OpenRouterError(
-                        "OpenRouter returned an empty response."
+                    if not choices:
+                        raise OpenRouterError(
+                            "OpenRouter returned no completion choices."
+                        )
+
+                    content = choices[0]["message"]["content"]
+
+                    if not isinstance(content, str) or not content.strip():
+                        raise OpenRouterError(
+                            "OpenRouter returned an empty response."
+                        )
+
+                    actual_model = data.get("model", model)
+
+                    print(
+                        f"[AI] Successful response"
+                        f" | Agent: {prompt_key}"
+                        f" | Model: {actual_model}"
+                        f" | API key: {key_index + 1}"
                     )
 
-                actual_model = data.get("model", model)
+                    if model_index > 0:
+                        print(
+                            f"[AI] Model fallback succeeded"
+                            f" | Agent: {prompt_key}"
+                            f" | Model: {actual_model}"
+                        )
 
-                logger.info(
-                    "[AI] Successful response | Agent: %s | Model: %s",
-                    prompt_key,
-                    actual_model,
-                )
+                    if key_index > 0:
+                        print(
+                            f"[AI] API key fallback succeeded"
+                            f" | Agent: {prompt_key}"
+                            f" | Model: {actual_model}"
+                        )
 
-                if index > 0:
-                    logger.warning(
-                        "[AI] Fallback succeeded | Agent: %s | Model: %s",
-                        prompt_key,
-                        actual_model,
+                    model_succeeded = True
+
+                    return AICompletion(
+                        content=content,
+                        model=actual_model,
+                        prompt_key=prompt_key,
+                        prompt_version=prompt_version,
+                        usage=data.get("usage"),
                     )
 
-                return AICompletion(
-                    content=content,
-                    model=actual_model,
-                    prompt_key=prompt_key,
-                    prompt_version=prompt_version,
-                    usage=data.get("usage"),
+                except httpx.HTTPStatusError as exc:
+                    status_code = exc.response.status_code
+
+                    print(
+                        f"[AI] HTTP failure"
+                        f" | Agent: {prompt_key}"
+                        f" | Model: {model}"
+                        f" | API key: {key_index + 1}"
+                        f" | HTTP: {status_code}"
+                        f" | Response: {exc.response.text[:1000]}"
+                    )
+
+                    last_error = exc
+
+                except (httpx.TimeoutException, httpx.RequestError) as exc:
+                    print(
+                        f"[AI] Connection failure"
+                        f" | Agent: {prompt_key}"
+                        f" | Model: {model}"
+                        f" | API key: {key_index + 1}"
+                        f" | Error: {exc}"
+                    )
+
+                    last_error = exc
+
+                except (OpenRouterError, KeyError, TypeError, ValueError) as exc:
+                    print(
+                        f"[AI] Invalid response"
+                        f" | Agent: {prompt_key}"
+                        f" | Model: {model}"
+                        f" | API key: {key_index + 1}"
+                        f" | Error: {exc}"
+                    )
+
+                    last_error = exc
+
+                if key_index < len(api_keys) - 1:
+                    print(
+                        f"[AI] Retrying same model with next API key"
+                        f" | Agent: {prompt_key}"
+                        f" | Model: {model}"
+                    )
+
+            if not model_succeeded and model_index < len(model_ladder) - 1:
+                print(
+                    f"[AI] Both API keys failed"
+                    f" | Moving to next model"
+                    f" | Agent: {prompt_key}"
+                    f" | Next model: {model_ladder[model_index + 1]}"
                 )
 
-            except httpx.HTTPStatusError as exc:
-                status_code = exc.response.status_code
-
-                logger.error(
-                    "[AI] Model failed | Agent: %s | Model: %s | "
-                    "HTTP: %s | Response: %s",
-                    prompt_key,
-                    model,
-                    status_code,
-                    exc.response.text[:1000],
-                )
-
-                if not _should_fallback(status_code):
-                    raise OpenRouterError(
-                        f"OpenRouter request failed with status {status_code}."
-                    ) from exc
-
-                last_error = exc
-
-            except (httpx.TimeoutException, httpx.RequestError) as exc:
-                logger.warning(
-                    "[AI] Model connection failed | Agent: %s | Model: %s | "
-                    "Error: %s",
-                    prompt_key,
-                    model,
-                    str(exc),
-                )
-
-                last_error = exc
-
-            except OpenRouterError as exc:
-                logger.warning(
-                    "[AI] Invalid model response | Agent: %s | Model: %s",
-                    prompt_key,
-                    model,
-                )
-                last_error = exc
-
-            if index < len(model_ladder) - 1:
-                logger.warning(
-                    "[AI] Falling back | Agent: %s | Next model: %s",
-                    prompt_key,
-                    model_ladder[index + 1],
-                )
-
-    logger.error(
-        "[AI] All configured models failed | Agent: %s",
-        prompt_key,
+    print(
+        f"[AI] All configured models and API keys failed"
+        f" | Agent: {prompt_key}"
     )
 
     raise OpenRouterError(
-        "All configured AI models failed. Please try again shortly."
+        "All configured AI models and API keys failed. "
+        "Please try again shortly."
     ) from last_error
 
 

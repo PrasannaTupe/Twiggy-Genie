@@ -98,6 +98,197 @@ type Profile = {
 };
 
 type Tab = "discover" | "cart" | "orders" | "profile" | "genie";
+type ChatMessage = {
+  id: string;
+  role: "user" | "assistant" | "error";
+  content: string;
+  createdAt: string;
+};
+
+type ChatThread = {
+  id: string;
+  conversationId: string | null;
+  title: string;
+  updatedAt: string;
+  messages: ChatMessage[];
+};
+
+type ChatApiResponse = {
+  conversation_id: string;
+  message: string;
+  tool_results?: unknown[];
+};
+
+type ConversationSummary = {
+  id: string;
+  title: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+type ConversationListResponse = {
+  conversations: ConversationSummary[];
+};
+
+type ConversationMessagesResponse = {
+  conversation_id: string;
+  messages: Array<{
+    id: string;
+    role: "user" | "assistant";
+    content: string;
+    created_at: string;
+  }>;
+};
+
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g);
+  return tokens.map((token, idx) => {
+    if (token.startsWith("**") && token.endsWith("**") && token.length > 4) {
+      return (
+        <strong key={idx} style={{ color: "#2b1c11", fontWeight: 700 }}>
+          {token.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (token.startsWith("`") && token.endsWith("`") && token.length > 2) {
+      return (
+        <code
+          key={idx}
+          style={{
+            backgroundColor: "#fff1e4",
+            color: "#9a3412",
+            padding: "0.1rem 0.35rem",
+            borderRadius: "6px",
+            fontSize: "0.86em",
+            fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+          }}
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    }
+    if (token.startsWith("*") && token.endsWith("*") && token.length > 2) {
+      return <em key={idx}>{token.slice(1, -1)}</em>;
+    }
+    return <span key={idx}>{token}</span>;
+  });
+}
+
+function FormattedMessage({ content }: { content: string }) {
+  const blocks = content.replace(/\r\n/g, "\n").split(/```([\s\S]*?)```/g);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "0.55rem" }}>
+      {blocks.map((block, blockIdx) => {
+        // Odd indexes are fenced code blocks
+        if (blockIdx % 2 === 1) {
+          const cleaned = block.replace(/^[a-zA-Z0-9_-]*\n/, "");
+          return (
+            <pre
+              key={blockIdx}
+              style={{
+                margin: 0,
+                padding: "0.75rem 0.9rem",
+                borderRadius: "10px",
+                backgroundColor: "#2b1c11",
+                color: "#fff7ed",
+                fontSize: "0.84rem",
+                overflowX: "auto",
+                lineHeight: 1.5,
+              }}
+            >
+              <code>{cleaned}</code>
+            </pre>
+          );
+        }
+
+        const lines = block.split("\n");
+        const elements: React.ReactNode[] = [];
+        let listItems: string[] = [];
+        let listType: "ul" | "ol" | null = null;
+
+        const flushList = (keyPrefix: string) => {
+          if (!listItems.length || !listType) return;
+          const Tag = listType;
+          elements.push(
+            <Tag
+              key={`${keyPrefix}-list`}
+              style={{
+                margin: "0.15rem 0",
+                paddingLeft: "1.25rem",
+                display: "flex",
+                flexDirection: "column",
+                gap: "0.28rem",
+              }}
+            >
+              {listItems.map((item, i) => (
+                <li key={i} style={{ lineHeight: 1.5 }}>
+                  {renderInlineMarkdown(item)}
+                </li>
+              ))}
+            </Tag>,
+          );
+          listItems = [];
+          listType = null;
+        };
+
+        lines.forEach((rawLine, lineIdx) => {
+          const line = rawLine.trim();
+          if (!line) {
+            flushList(`${blockIdx}-${lineIdx}`);
+            return;
+          }
+
+          if (/^#{1,3}\s+/.test(line)) {
+            flushList(`${blockIdx}-${lineIdx}`);
+            const text = line.replace(/^#{1,3}\s+/, "");
+            elements.push(
+              <div
+                key={`${blockIdx}-${lineIdx}-h`}
+                style={{
+                  fontWeight: 700,
+                  fontSize: "1rem",
+                  color: "#2b1c11",
+                  marginTop: "0.25rem",
+                }}
+              >
+                {renderInlineMarkdown(text)}
+              </div>,
+            );
+            return;
+          }
+
+          if (/^[-*•]\s+/.test(line)) {
+            if (listType === "ol") flushList(`${blockIdx}-${lineIdx}`);
+            listType = "ul";
+            listItems.push(line.replace(/^[-*•]\s+/, ""));
+            return;
+          }
+
+          if (/^\d+\.\s+/.test(line)) {
+            if (listType === "ul") flushList(`${blockIdx}-${lineIdx}`);
+            listType = "ol";
+            listItems.push(line.replace(/^\d+\.\s+/, ""));
+            return;
+          }
+
+          flushList(`${blockIdx}-${lineIdx}`);
+          elements.push(
+            <p
+              key={`${blockIdx}-${lineIdx}-p`}
+              style={{ margin: 0, lineHeight: 1.55 }}
+            >
+              {renderInlineMarkdown(line)}
+            </p>,
+          );
+        });
+
+        flushList(`${blockIdx}-end`);
+        return <div key={blockIdx} style={{ display: "flex", flexDirection: "column", gap: "0.35rem" }}>{elements}</div>;
+      })}
+    </div>
+  );
+}
 
 function asArray<T>(value: unknown): T[] {
   if (Array.isArray(value)) return value as T[];
@@ -597,6 +788,14 @@ export default function AppShell() {
   const [checkoutAddress, setCheckoutAddress] = useState("");
   const [orderBusy, setOrderBusy] = useState(false);
 
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatSidebarOpen, setChatSidebarOpen] = useState(true);
+  const [chatThreads, setChatThreads] = useState<ChatThread[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+
   const token = useCallback(async () => {
     if (!isSignedIn) return null;
     return getToken();
@@ -720,15 +919,45 @@ export default function AppShell() {
     );
   }, [token]);
 
+  const loadConversations = useCallback(async () => {
+    const authToken = await token();
+    if (!authToken) return;
+
+    const data = await apiRequest<ConversationListResponse>(
+      "/api/chat/conversations",
+      { token: authToken },
+    );
+
+    const rows = Array.isArray(data?.conversations) ? data.conversations : [];
+    setChatThreads((prev) =>
+      rows.map((row) => {
+        const existing = prev.find((t) => t.conversationId === row.id);
+        return {
+          id: existing?.id ?? row.id,
+          conversationId: row.id,
+          title: row.title || existing?.title || "New chat",
+          updatedAt: row.updated_at,
+          messages: existing?.messages ?? [],
+        };
+      }),
+    );
+  }, [token]);
+
   const refreshUserData = useCallback(async () => {
     if (!isSignedIn) {
       setCart(null);
       setOrders([]);
+      setChatThreads([]);
       return;
     }
 
-    await Promise.all([loadCart(), loadOrders(), loadProfile()]);
-  }, [isSignedIn, loadCart, loadOrders, loadProfile]);
+    await Promise.all([
+      loadCart(),
+      loadOrders(),
+      loadProfile(),
+      loadConversations(),
+    ]);
+  }, [isSignedIn, loadCart, loadOrders, loadProfile, loadConversations]);
 
   useEffect(() => {
     loadFilterOptions().catch((error) => setPageError(errorMessage(error)));
@@ -1135,6 +1364,180 @@ export default function AppShell() {
       setPageError(errorMessage(error));
     } finally {
       setLoading(false);
+    }
+  }
+
+  function upsertThread(
+    threadId: string,
+    convId: string | null,
+    messages: ChatMessage[],
+    fallbackTitle?: string,
+  ) {
+    const firstUserText =
+      messages.find((m) => m.role === "user")?.content || fallbackTitle || "New chat";
+    const title =
+      firstUserText.length > 38 ? `${firstUserText.slice(0, 38)}…` : firstUserText;
+    const now = new Date().toISOString();
+
+    setChatThreads((prev) => {
+      const exists = prev.some((t) => t.id === threadId);
+      const nextThread: ChatThread = {
+        id: threadId,
+        conversationId: convId,
+        title: exists
+          ? prev.find((t) => t.id === threadId)?.title || title
+          : title,
+        updatedAt: now,
+        messages,
+      };
+      const others = prev.filter((t) => t.id !== threadId);
+      return [nextThread, ...others];
+    });
+  }
+
+  function startNewChat() {
+    setActiveThreadId(null);
+    setConversationId(null);
+    setChatMessages([]);
+    setChatInput("");
+    setPageError("");
+  }
+
+  async function selectThread(thread: ChatThread) {
+    if (chatBusy) return;
+    setActiveThreadId(thread.id);
+    setConversationId(thread.conversationId);
+    setChatMessages(thread.messages);
+    setChatInput("");
+
+    if (thread.messages.length > 0 || !thread.conversationId) {
+      return;
+    }
+
+    setChatBusy(true);
+    try {
+      const authToken = await getToken();
+      if (!authToken) return;
+
+      const data = await apiRequest<ConversationMessagesResponse>(
+        `/api/chat/conversations/${encodeURIComponent(thread.conversationId)}/messages`,
+        { token: authToken },
+      );
+
+      const loaded: ChatMessage[] = (data?.messages || []).map((m) => ({
+        id: m.id,
+        role: m.role === "user" ? "user" : "assistant",
+        content: m.content,
+        createdAt: m.created_at,
+      }));
+
+      setChatMessages(loaded);
+      setChatThreads((prev) =>
+        prev.map((t) =>
+          t.id === thread.id ? { ...t, messages: loaded } : t,
+        ),
+      );
+    } catch (error) {
+      setPageError(errorMessage(error));
+    } finally {
+      setChatBusy(false);
+    }
+  }
+
+  function deleteThread(threadId: string) {
+    setChatThreads((prev) => prev.filter((t) => t.id !== threadId));
+    if (activeThreadId === threadId) {
+      startNewChat();
+    }
+  }
+
+  async function sendChatMessage(overrideText?: string) {
+    const trimmed = (overrideText ?? chatInput).trim();
+    if (!trimmed || chatBusy) return;
+
+    if (!isSignedIn) {
+      setPageError("Please sign in to chat with Twiggy Genie.");
+      return;
+    }
+
+    if (trimmed.length > 10000) {
+      setPageError("Please keep your message under 10,000 characters.");
+      return;
+    }
+
+    const threadId = activeThreadId ?? crypto.randomUUID();
+    if (!activeThreadId) setActiveThreadId(threadId);
+
+    const userMsg: ChatMessage = {
+      id: crypto.randomUUID(),
+      role: "user",
+      content: trimmed,
+      createdAt: new Date().toISOString(),
+    };
+
+    const withUser = [...chatMessages, userMsg];
+    setChatMessages(withUser);
+    upsertThread(threadId, conversationId, withUser, trimmed);
+    setChatInput("");
+    setChatBusy(true);
+
+    try {
+      const authToken = await getToken();
+      if (!authToken) {
+        throw new Error(
+          "Your session has expired. Please sign in again to continue.",
+        );
+      }
+
+      const data = await apiRequest<ChatApiResponse>("/api/chat", {
+        method: "POST",
+        token: authToken,
+        body: {
+          message: trimmed,
+          conversation_id: conversationId,
+        },
+      });
+
+      if (!data || typeof data.message !== "string" || !data.message.trim()) {
+        throw new Error(
+          "Twiggy Genie returned an empty response. Please try again.",
+        );
+      }
+
+      const nextConvId = data.conversation_id || conversationId;
+      if (data.conversation_id) {
+        setConversationId(data.conversation_id);
+      }
+
+      const assistantMsg: ChatMessage = {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: data.message,
+        createdAt: new Date().toISOString(),
+      };
+
+      const withAssistant = [...withUser, assistantMsg];
+      setChatMessages(withAssistant);
+      upsertThread(threadId, nextConvId, withAssistant, trimmed);
+
+      Promise.all([loadCart(), loadOrders(), loadConversations()]).catch(() => {});
+    } catch (error) {
+      const msg = errorMessage(error);
+      const isAuthError = /401|expired|authentication|unauthorized/i.test(msg);
+
+      const errorMsg: ChatMessage = {
+        id: crypto.randomUUID(),
+        role: "error",
+        content: isAuthError
+          ? "Your session expired. Please sign in again and resend your message."
+          : msg || "Something went wrong. Please try again.",
+        createdAt: new Date().toISOString(),
+      };
+      const withError = [...withUser, errorMsg];
+      setChatMessages(withError);
+      upsertThread(threadId, conversationId, withError, trimmed);
+    } finally {
+      setChatBusy(false);
     }
   }
 
@@ -2430,30 +2833,483 @@ export default function AppShell() {
             )}
 
             {activeTab === "genie" && (
-              <section className="genie-panel">
-                <div className="genie-orb">T</div>
-                <div className="eyebrow">YOUR PERSONAL FOOD COMPANION</div>
-                <h2>Hey there, hungry human.</h2>
-                <p>
-                  Soon, you&apos;ll be able to tell me what you&apos;re craving
-                  in plain language. I&apos;ll find the right dishes, respect
-                  your preferences and help you order.
-                </p>
+              <section
+                style={{
+                  display: "flex",
+                  width: "100%",
+                  height: "calc(100vh - 210px)",
+                  minHeight: "600px",
+                  borderRadius: "24px",
+                  overflow: "hidden",
+                  border: "1px solid #ecdcc8",
+                  boxShadow: "0 18px 45px rgba(43, 28, 17, 0.08)",
+                  backgroundColor: "#fffaf3",
+                }}
+              >
+                {/* Collapsible Sidebar */}
+                <aside
+                  style={{
+                    width: chatSidebarOpen ? "270px" : "0px",
+                    minWidth: chatSidebarOpen ? "270px" : "0px",
+                    opacity: chatSidebarOpen ? 1 : 0,
+                    overflow: "hidden",
+                    transition: "all 0.22s ease",
+                    display: "flex",
+                    flexDirection: "column",
+                    borderRight: chatSidebarOpen ? "1px solid #ecdcc8" : "none",
+                    background:
+                      "linear-gradient(180deg, #fff5e9 0%, #fffaf3 100%)",
+                  }}
+                >
+                  <div
+                    style={{
+                      padding: "1rem",
+                      borderBottom: "1px solid #f0e1cf",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "0.65rem",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="button button-orange"
+                      onClick={startNewChat}
+                      disabled={chatBusy}
+                      style={{
+                        width: "100%",
+                        justifyContent: "center",
+                        padding: "0.65rem 0.9rem",
+                        fontSize: "0.9rem",
+                      }}
+                    >
+                      + New Chat
+                    </button>
+                  </div>
 
-                <div className="genie-coming-soon">
-                  <span className="coming-soon-star">✦</span>
-                  <strong>The Genie is getting ready.</strong>
-                  <span>
-                    Conversational ordering will be available once the AI
-                    Gateway is connected.
-                  </span>
-                </div>
+                  <div
+                    style={{
+                      flex: 1,
+                      overflowY: "auto",
+                      padding: "0.75rem",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "0.4rem",
+                    }}
+                  >
+                    <div
+                      style={{
+                        fontSize: "0.72rem",
+                        fontWeight: 700,
+                        letterSpacing: "0.06em",
+                        textTransform: "uppercase",
+                        color: "#9a7f68",
+                        padding: "0.25rem 0.45rem",
+                      }}
+                    >
+                      Recent chats
+                    </div>
 
-                <div className="genie-examples">
-                  <span>Imagine asking:</span>
-                  <div>“Find me a spicy vegetarian dinner.”</div>
-                  <div>“Add two dosas to my cart.”</div>
-                  <div>“What can I eat without peanuts?”</div>
+                    {chatThreads.length === 0 ? (
+                      <div
+                        style={{
+                          fontSize: "0.85rem",
+                          color: "#9a7f68",
+                          padding: "0.6rem 0.5rem",
+                          lineHeight: 1.45,
+                        }}
+                      >
+                        Your conversations will appear here.
+                      </div>
+                    ) : (
+                      chatThreads.map((thread) => {
+                        const isActive = thread.id === activeThreadId;
+                        return (
+                          <div
+                            key={thread.id}
+                            onClick={() => selectThread(thread)}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: "0.4rem",
+                              padding: "0.6rem 0.7rem",
+                              borderRadius: "12px",
+                              cursor: "pointer",
+                              backgroundColor: isActive ? "#ffe9d2" : "transparent",
+                              border: isActive
+                                ? "1px solid #f5c18e"
+                                : "1px solid transparent",
+                              color: isActive ? "#9a3412" : "#3f2c1d",
+                              fontSize: "0.86rem",
+                              fontWeight: isActive ? 600 : 500,
+                            }}
+                          >
+                            <span
+                              style={{
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                                flex: 1,
+                              }}
+                            >
+                              {thread.title}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="Delete chat"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                deleteThread(thread.id);
+                              }}
+                              style={{
+                                border: "none",
+                                background: "transparent",
+                                color: "#9a7f68",
+                                cursor: "pointer",
+                                fontSize: "0.95rem",
+                                padding: "0 0.2rem",
+                              }}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </aside>
+
+                {/* Main Chat Area */}
+                <div
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    display: "flex",
+                    flexDirection: "column",
+                    backgroundImage:
+                      "radial-gradient(circle at 15% 15%, rgba(249, 115, 22, 0.08), transparent 40%), radial-gradient(circle at 85% 80%, rgba(251, 191, 36, 0.1), transparent 42%), radial-gradient(rgba(154, 114, 78, 0.11) 1px, transparent 1px)",
+                    backgroundSize: "100% 100%, 100% 100%, 22px 22px",
+                    backgroundColor: "#fffdf9",
+                  }}
+                >
+                  {/* Chat Header */}
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      padding: "0.9rem 1.25rem",
+                      borderBottom: "1px solid #f0e1cf",
+                      backgroundColor: "rgba(255, 252, 247, 0.85)",
+                      backdropFilter: "blur(8px)",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
+                      <button
+                        type="button"
+                        onClick={() => setChatSidebarOpen((prev) => !prev)}
+                        aria-label={chatSidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
+                        style={{
+                          width: "36px",
+                          height: "36px",
+                          borderRadius: "10px",
+                          border: "1px solid #e6d8c8",
+                          backgroundColor: "#ffffff",
+                          color: "#2b1c11",
+                          cursor: "pointer",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          fontSize: "1rem",
+                        }}
+                      >
+                        {chatSidebarOpen ? "◧" : "☰"}
+                      </button>
+                      <div
+                        className="genie-orb"
+                        style={{
+                          margin: 0,
+                          width: "38px",
+                          height: "38px",
+                          fontSize: "1rem",
+                        }}
+                      >
+                        T
+                      </div>
+                      <div>
+                        <div
+                          style={{
+                            fontWeight: 700,
+                            fontSize: "1rem",
+                            color: "#2b1c11",
+                            lineHeight: 1.2,
+                          }}
+                        >
+                          Twiggy Genie
+                        </div>
+                        <div style={{ fontSize: "0.76rem", color: "#8a7563" }}>
+                          Personal food &amp; order assistant
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Messages Feed */}
+                  <div
+                    style={{
+                      flex: 1,
+                      overflowY: "auto",
+                      padding: "1.5rem 1.5rem 1rem",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "1rem",
+                    }}
+                  >
+                    {chatMessages.length === 0 ? (
+                      <div
+                        style={{
+                          margin: "auto",
+                          maxWidth: "560px",
+                          textAlign: "center",
+                          display: "flex",
+                          flexDirection: "column",
+                          alignItems: "center",
+                          gap: "1rem",
+                        }}
+                      >
+                        <div
+                          className="genie-orb"
+                          style={{ width: "64px", height: "64px", fontSize: "1.6rem" }}
+                        >
+                          T
+                        </div>
+                        <h2 style={{ margin: 0, color: "#2b1c11", fontSize: "1.6rem" }}>
+                          What are you craving today?
+                        </h2>
+                        <p style={{ margin: 0, color: "#6b5442", lineHeight: 1.5 }}>
+                          Ask for dishes, check allergens, manage your cart, or
+                          place an order in plain language.
+                        </p>
+                        <div
+                          style={{
+                            display: "flex",
+                            flexWrap: "wrap",
+                            justifyContent: "center",
+                            gap: "0.6rem",
+                            marginTop: "0.25rem",
+                          }}
+                        >
+                          {[
+                            "Find me a spicy vegetarian dinner.",
+                            "Add two dosas to my cart.",
+                            "What can I eat without peanuts?",
+                          ].map((prompt) => (
+                            <button
+                              key={prompt}
+                              type="button"
+                              onClick={() => sendChatMessage(prompt)}
+                              style={{
+                                padding: "0.6rem 1rem",
+                                borderRadius: "999px",
+                                border: "1px solid #edd4b8",
+                                background:
+                                  "linear-gradient(135deg, #ffffff 0%, #fff6ec 100%)",
+                                color: "#4a3322",
+                                fontSize: "0.88rem",
+                                cursor: "pointer",
+                                boxShadow: "0 4px 12px rgba(43, 28, 17, 0.05)",
+                              }}
+                            >
+                              “{prompt}”
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      chatMessages.map((msg) => {
+                        const isUser = msg.role === "user";
+                        const isError = msg.role === "error";
+
+                        if (isUser) {
+                          return (
+                            <div
+                              key={msg.id}
+                              style={{
+                                alignSelf: "flex-end",
+                                maxWidth: "74%",
+                                padding: "0.8rem 1.05rem",
+                                borderRadius: "20px 20px 6px 20px",
+                                background:
+                                  "linear-gradient(135deg, #f97316 0%, #ea580c 100%)",
+                                color: "#ffffff",
+                                boxShadow: "0 8px 20px rgba(234, 88, 12, 0.22)",
+                                lineHeight: 1.5,
+                                fontSize: "0.95rem",
+                                whiteSpace: "pre-wrap",
+                              }}
+                            >
+                              {msg.content}
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div
+                            key={msg.id}
+                            style={{
+                              alignSelf: "flex-start",
+                              display: "flex",
+                              alignItems: "flex-start",
+                              gap: "0.65rem",
+                              maxWidth: "82%",
+                            }}
+                          >
+                            <div
+                              style={{
+                                width: "30px",
+                                height: "30px",
+                                minWidth: "30px",
+                                borderRadius: "999px",
+                                background:
+                                  "linear-gradient(135deg, #ffedd5 0%, #fed7aa 100%)",
+                                border: "1px solid #fdba74",
+                                color: "#9a3412",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                fontWeight: 700,
+                                fontSize: "0.82rem",
+                                marginTop: "0.15rem",
+                              }}
+                            >
+                              T
+                            </div>
+                            <div
+                              style={{
+                                padding: "0.85rem 1.1rem",
+                                borderRadius: "6px 20px 20px 20px",
+                                background: isError
+                                  ? "linear-gradient(135deg, #fff1f0 0%, #fde8e5 100%)"
+                                  : "linear-gradient(135deg, #ffffff 0%, #fff8f0 100%)",
+                                border: isError
+                                  ? "1px solid #f5c2b8"
+                                  : "1px solid #eedcc8",
+                                borderLeft: isError
+                                  ? "3px solid #dc2626"
+                                  : "3px solid #f97316",
+                                color: isError ? "#9a2c1d" : "#2b1c11",
+                                boxShadow: "0 6px 18px rgba(43, 28, 17, 0.06)",
+                                fontSize: "0.94rem",
+                              }}
+                            >
+                              {isError ? (
+                                msg.content
+                              ) : (
+                                <FormattedMessage content={msg.content} />
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+
+                    {chatBusy && (
+                      <div
+                        style={{
+                          alignSelf: "flex-start",
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "0.65rem",
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: "30px",
+                            height: "30px",
+                            borderRadius: "999px",
+                            background:
+                              "linear-gradient(135deg, #ffedd5 0%, #fed7aa 100%)",
+                            border: "1px solid #fdba74",
+                            color: "#9a3412",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            fontWeight: 700,
+                            fontSize: "0.82rem",
+                          }}
+                        >
+                          T
+                        </div>
+                        <div
+                          style={{
+                            padding: "0.7rem 1rem",
+                            borderRadius: "6px 18px 18px 18px",
+                            backgroundColor: "#ffffff",
+                            border: "1px solid #eedcc8",
+                            color: "#8a7563",
+                            fontSize: "0.9rem",
+                          }}
+                        >
+                          Twiggy Genie is thinking…
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Input Dock */}
+                  <div
+                    style={{
+                      padding: "0.95rem 1.25rem 1.1rem",
+                      borderTop: "1px solid #f0e1cf",
+                      backgroundColor: "rgba(255, 252, 247, 0.9)",
+                    }}
+                  >
+                    <form
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        sendChatMessage();
+                      }}
+                      style={{
+                        display: "flex",
+                        gap: "0.65rem",
+                        alignItems: "center",
+                        padding: "0.4rem 0.45rem 0.4rem 1rem",
+                        borderRadius: "16px",
+                        border: "1px solid #e6d3be",
+                        backgroundColor: "#ffffff",
+                        boxShadow: "0 6px 18px rgba(43, 28, 17, 0.05)",
+                      }}
+                    >
+                      <input
+                        value={chatInput}
+                        onChange={(event) => setChatInput(event.target.value)}
+                        placeholder="Ask Twiggy Genie for restaurants, dishes, allergens, or orders..."
+                        disabled={chatBusy}
+                        maxLength={10000}
+                        style={{
+                          flex: 1,
+                          border: "none",
+                          outline: "none",
+                          background: "transparent",
+                          color: "#2b1c11",
+                          fontSize: "0.95rem",
+                          padding: "0.45rem 0",
+                        }}
+                      />
+                      <button
+                        type="submit"
+                        className="button button-orange"
+                        disabled={chatBusy || !chatInput.trim()}
+                        style={{
+                          whiteSpace: "nowrap",
+                          padding: "0.6rem 1.15rem",
+                          borderRadius: "12px",
+                        }}
+                      >
+                        {chatBusy ? "Sending..." : "Send ↗"}
+                      </button>
+                    </form>
+                  </div>
                 </div>
               </section>
             )}

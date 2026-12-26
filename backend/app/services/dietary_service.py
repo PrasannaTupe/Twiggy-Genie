@@ -105,9 +105,9 @@ def get_dish_restriction_reasons(
             dish.get("allergen_data_status", "unknown")
         )
 
-        if dish_status != "verified":
-            reasons.append("allergen_data_unknown")
-        else:
+        # Unknown allergen information should not prevent cart addition.
+        # Only verified allergen information can establish a match.
+        if dish_status == "verified":
             dish_allergens = dish.get("allergens")
 
             if not isinstance(dish_allergens, list):

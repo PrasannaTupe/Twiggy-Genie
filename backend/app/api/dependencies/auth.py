@@ -1,4 +1,3 @@
-
 import logging
 from functools import lru_cache
 from typing import Any
@@ -15,6 +14,8 @@ logger = logging.getLogger(__name__)
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
+EVAL_TOKEN_ISSUER = "twiggy-eval"
+
 
 @lru_cache(maxsize=1)
 def get_jwks_client() -> PyJWKClient:
@@ -22,6 +23,22 @@ def get_jwks_client() -> PyJWKClient:
         raise ValueError("CLERK_JWKS_URL is not configured.")
 
     return PyJWKClient(settings.clerk_jwks_url)
+
+
+def _verify_eval_token(token: str) -> dict[str, Any] | None:
+    if not settings.mcp_token_pepper:
+        return None
+    try:
+        claims = jwt.decode(
+            token,
+            settings.mcp_token_pepper,
+            algorithms=["HS256"],
+            issuer=EVAL_TOKEN_ISSUER,
+            options={"require": ["exp", "iss", "sub"]},
+        )
+        return claims
+    except InvalidTokenError:
+        return None
 
 
 def get_current_user(
@@ -35,13 +52,19 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    token = credentials.credentials
+
+    # 1. Try lightweight HS256 eval/MCP token first (fast, no JWKS call)
+    eval_claims = _verify_eval_token(token)
+    if eval_claims is not None:
+        return eval_claims
+
+    # 2. Existing Clerk RS256 verification (unchanged)
     if not settings.clerk_issuer or not settings.clerk_jwks_url:
         raise HTTPException(
             status_code=503,
             detail="Authentication service is not configured.",
         )
-
-    token = credentials.credentials
 
     try:
         signing_key = get_jwks_client().get_signing_key_from_jwt(token)

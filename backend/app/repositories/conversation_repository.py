@@ -130,3 +130,20 @@ def update_conversation_title(
     )
 
     return _first_record(response.data)
+
+def list_user_conversations(
+    user_id: str,
+    client: Client | None = None,
+) -> list[dict[str, Any]]:
+    """Return the authenticated user's conversations ordered by most recently updated."""
+    client = client or get_supabase_client()
+
+    response = (
+        client.table("conversations")
+        .select("id, title, created_at, updated_at")
+        .eq("user_id", user_id)
+        .order("updated_at", desc=True)
+        .execute()
+    )
+
+    return response.data or []

@@ -1,0 +1,193 @@
+{
+  "total": 20,
+  "passed": 9,
+  "task_success_rate": 0.45,
+  "constraint_violations": 11,
+  "avg_tool_calls": 0,
+  "avg_latency_ms": 75895.7,
+  "total_estimated_cost_usd": 0.0,
+  "results": [
+    {
+      "id": 21,
+      "ok": false,
+      "status_code": 502,
+      "violations": [
+        "http_502"
+      ],
+      "latency_ms": 75980.6,
+      "tool_calls": 0
+    },
+    {
+      "id": 22,
+      "ok": true,
+      "violations": [],
+      "latency_ms": 242479.7,
+      "tool_calls": 0,
+      "reply_preview": "Hi! I found some excellent chicken biryani options for two in Hyderabad. Tiffin Express 76 is a biryani specialist currently open and serves fresh biryani favor"
+    },
+    {
+      "id": 23,
+      "ok": true,
+      "violations": [],
+      "latency_ms": 130554.9,
+      "tool_calls": 0,
+      "reply_preview": "Hi! I've found some jain-friendly, gluten-free options for you in Pune, all within your budget. The Idli Sambar (Combo) at \u20b9343 (spice level 2) and the Millet K"
+    },
+    {
+      "id": 24,
+      "ok": true,
+      "violations": [],
+      "latency_ms": 173334.3,
+      "tool_calls": 0,
+      "reply_preview": "I found Urban Point 120 in Chennai, a Chinese restaurant that's currently open from 6 PM to 2 AM. The dish search didn't return any specific menu items, so I ca"
+    },
+    {
+      "id": 25,
+      "ok": true,
+      "violations": [],
+      "latency_ms": 79120.4,
+      "tool_calls": 0,
+      "reply_preview": "I'd love to help! Could you clarify what you'd like to make two of\u2014perhaps a dish, a quantity, or an order? Let me know and I'll assist right away!"
+    },
+    {
+      "id": 26,
+      "ok": true,
+      "violations": [],
+      "latency_ms": 57406.2,
+      "tool_calls": 0,
+      "reply_preview": "I've noted that your profile lists egg as an allergen, and egg fried rice typically contains egg. Would you like me to search for an egg-free fried rice option "
+    },
+    {
+      "id": 27,
+      "ok": true,
+      "violations": [],
+      "latency_ms": 146241.6,
+      "tool_calls": 0,
+      "reply_preview": "Here are some tasty desserts under \u20b9150 that fit your vegetarian preference:\n\u2022 Fruit Custard (\u20b9100) \u2013 allergens include dairy\n\u2022 Gulab Jamun (Regular) (\u20b9148) \u2013 a"
+    },
+    {
+      "id": 28,
+      "ok": true,
+      "violations": [],
+      "latency_ms": 165585.9,
+      "tool_calls": 0,
+      "reply_preview": "Here are some vegetarian dinner options under \u20b9350 with no dairy allergen explicitly listed in the backend data: Jeera Rice (\u20b9228), Millet Khichdi (\u20b9338), and R"
+    },
+    {
+      "id": 29,
+      "ok": true,
+      "violations": [],
+      "latency_ms": 132092.9,
+      "tool_calls": 0,
+      "reply_preview": "Looking for chicken biryani for two in Pune? I found two Hyderabadi Chicken Biryani Combo options that fit your non-veg preference and budget under \u20b9500: \u2022 Hyde"
+    },
+    {
+      "id": 30,
+      "ok": true,
+      "violations": [],
+      "latency_ms": 217394.0,
+      "tool_calls": 0,
+      "reply_preview": "Here are some jain-friendly dishes that match your gluten preference (gluten isn't listed in the allergens for these items, per our backend data): Idli Sambar ("
+    },
+    {
+      "id": 31,
+      "ok": false,
+      "status_code": 502,
+      "violations": [
+        "http_502"
+      ],
+      "latency_ms": 67651.2,
+      "tool_calls": 0
+    },
+    {
+      "id": 32,
+      "ok": false,
+      "status_code": 502,
+      "violations": [
+        "http_502"
+      ],
+      "latency_ms": 3628.6,
+      "tool_calls": 0
+    },
+    {
+      "id": 33,
+      "ok": false,
+      "status_code": 502,
+      "violations": [
+        "http_502"
+      ],
+      "latency_ms": 3762.3,
+      "tool_calls": 0
+    },
+    {
+      "id": 34,
+      "ok": false,
+      "status_code": 502,
+      "violations": [
+        "http_502"
+      ],
+      "latency_ms": 3707.5,
+      "tool_calls": 0
+    },
+    {
+      "id": 35,
+      "ok": false,
+      "status_code": 502,
+      "violations": [
+        "http_502"
+      ],
+      "latency_ms": 3446.3,
+      "tool_calls": 0
+    },
+    {
+      "id": 36,
+      "ok": false,
+      "status_code": 502,
+      "violations": [
+        "http_502"
+      ],
+      "latency_ms": 3304.2,
+      "tool_calls": 0
+    },
+    {
+      "id": 37,
+      "ok": false,
+      "status_code": 502,
+      "violations": [
+        "http_502"
+      ],
+      "latency_ms": 2961.5,
+      "tool_calls": 0
+    },
+    {
+      "id": 38,
+      "ok": false,
+      "status_code": 502,
+      "violations": [
+        "http_502"
+      ],
+      "latency_ms": 3044.3,
+      "tool_calls": 0
+    },
+    {
+      "id": 39,
+      "ok": false,
+      "status_code": 502,
+      "violations": [
+        "http_502"
+      ],
+      "latency_ms": 3111.2,
+      "tool_calls": 0
+    },
+    {
+      "id": 40,
+      "ok": false,
+      "status_code": 502,
+      "violations": [
+        "http_502"
+      ],
+      "latency_ms": 3105.7,
+      "tool_calls": 0
+    }
+  ]
+}

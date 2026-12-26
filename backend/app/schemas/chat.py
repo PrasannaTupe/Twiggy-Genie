@@ -15,3 +15,24 @@ class ChatResponse(BaseModel):
     conversation_id: UUID
     message: str
     tool_results: list[dict[str, Any]] = Field(default_factory=list)
+
+class ConversationSummary(BaseModel):
+    id: str
+    title: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class ConversationListResponse(BaseModel):
+    conversations: list[ConversationSummary]
+
+class ConversationMessageItem(BaseModel):
+    id: str
+    role: str
+    content: str
+    created_at: str
+
+
+class ConversationMessagesResponse(BaseModel):
+    conversation_id: str
+    messages: list[ConversationMessageItem]

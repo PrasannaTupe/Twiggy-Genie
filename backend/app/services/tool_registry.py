@@ -4,7 +4,7 @@ import logging
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -27,6 +27,12 @@ from app.services.order_service import (
     get_user_order,
     get_user_order_history,
 )
+from app.services.checkout_service import (
+    checkout_user_cart,
+    confirm_and_place_order,
+    preview_user_order,
+)
+
 
 
 logger = logging.getLogger(__name__)
@@ -99,6 +105,34 @@ class OrderHistoryArgs(ToolArguments):
     limit: int = Field(default=20, ge=1, le=100)
     offset: int = Field(default=0, ge=0)
 
+class CheckoutArgs(ToolArguments):
+    delivery_address: str | None = Field(
+        default=None,
+        min_length=3,
+        max_length=1000,
+    )
+    delivery_lat: float | None = Field(
+        default=None,
+        ge=-90,
+        le=90,
+    )
+    delivery_lng: float | None = Field(
+        default=None,
+        ge=-180,
+        le=180,
+    )
+
+class PreviewOrderArgs(ToolArguments):
+    delivery_address: str | None = Field(
+        default=None,
+        min_length=3,
+        max_length=1000,
+    )
+
+
+class PlaceOrderArgs(ToolArguments):
+    confirmation_id: str = Field(min_length=1)
+    high_value_confirmed: bool = False
 
 # -------------------------------------------------------------------
 # JSON-compatible result conversion
@@ -340,6 +374,39 @@ def _cancel_order(
     )
 
 
+def _checkout(
+    args: CheckoutArgs,
+    user_id: str,
+) -> dict[str, Any]:
+    """Place an order for the authenticated user."""
+
+    return checkout_user_cart(
+        user_id=user_id,
+        delivery_address=args.delivery_address,
+        delivery_lat=args.delivery_lat,
+        delivery_lng=args.delivery_lng,
+        idempotency_key=str(uuid4()),
+    )
+
+def _preview_order(
+    args: PreviewOrderArgs,
+    user_id: str,
+) -> dict[str, Any]:
+    return preview_user_order(
+        user_id=user_id,
+        delivery_address=args.delivery_address,
+    )
+
+
+def _place_order(
+    args: PlaceOrderArgs,
+    user_id: str,
+) -> dict[str, Any]:
+    return confirm_and_place_order(
+        user_id=user_id,
+        confirmation_id=args.confirmation_id,
+        high_value_confirmed=args.high_value_confirmed,
+    )
 # -------------------------------------------------------------------
 # Allowlisted shared AI tool registry
 # -------------------------------------------------------------------
@@ -452,6 +519,20 @@ TOOL_REGISTRY = {
         "requires_user": True,
     },
 
+    "checkout": {
+        "description": (
+            "Place an order using the authenticated user's active cart. "
+            "Only execute after explicit customer confirmation of the "
+            "checkout summary. The delivery address is optional when "
+            "the user's saved address is available. Never ask the customer "
+            "for internal identifiers or idempotency keys. "
+            "The backend generates the idempotency key automatically."
+        ),
+        "schema": CheckoutArgs,
+        "handler": _checkout,
+        "requires_user": True,
+    },
+
     # Order tools
 
     "get_order": {
@@ -481,6 +562,53 @@ TOOL_REGISTRY = {
         ),
         "schema": OrderDetailsArgs,
         "handler": _cancel_order,
+        "requires_user": True,
+    },
+
+    # --- Hackathon MCP contract aliases ---
+    "get_menu": {
+        "description": (
+            "Get a restaurant's available menu, filtered by the "
+            "authenticated user's saved dietary and allergen restrictions."
+        ),
+        "schema": RestaurantMenuArgs,
+        "handler": _get_restaurant_menu,
+        "requires_user": True,
+    },
+    "view_cart": {
+        "description": (
+            "View the authenticated user's active cart, including restaurant, "
+            "dish names, quantities, prices and subtotal."
+        ),
+        "schema": ToolArguments,
+        "handler": _get_cart,
+        "requires_user": True,
+    },
+    "preview_order": {
+        "description": (
+            "Validate the active cart and return an order preview with a "
+            "persisted, expiring confirmation_id required by place_order."
+        ),
+        "schema": PreviewOrderArgs,
+        "handler": _preview_order,
+        "requires_user": True,
+    },
+    "place_order": {
+        "description": (
+            "Place an order using a valid, unexpired confirmation_id returned "
+            "by preview_order. Orders above ₹2,000 require high_value_confirmed=True."
+        ),
+        "schema": PlaceOrderArgs,
+        "handler": _place_order,
+        "requires_user": True,
+    },
+    "track_order": {
+        "description": (
+            "Track the authenticated user's order details and current "
+            "simulated delivery status using the order ID."
+        ),
+        "schema": OrderDetailsArgs,
+        "handler": _get_order,
         "requires_user": True,
     },
 }
@@ -620,3 +748,4 @@ async def execute_tool(
                 ),
             },
         }
+

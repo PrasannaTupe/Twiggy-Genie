@@ -18,6 +18,8 @@ from app.api.routes.users import router as users_router
 from app.api.routes.cart import router as cart_router
 from app.api.routes.orders import router as orders_router
 from app.api.routes.chat import router as chat_router
+from app.api.routes.eval import router as eval_router
+from app.mcp_server import create_mcp_app
 
 logging.basicConfig(
     level=logging.INFO,
@@ -72,7 +74,8 @@ def create_app() -> FastAPI:
     application.include_router(cart_router)
     application.include_router(orders_router)
     application.include_router(chat_router)
-
+    application.include_router(eval_router)
+    application.mount("/mcp", create_mcp_app())
     return application
 
 

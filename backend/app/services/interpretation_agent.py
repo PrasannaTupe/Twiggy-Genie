@@ -113,7 +113,7 @@ async def interpret_message(
             prompt_key="interpretation_agent",
             messages=messages,
             temperature=0,
-            response_format={"type": "json_object"},
+            response_format=INTERPRETATION_RESPONSE_FORMAT,
         )
 
     except AIGatewayError as exc:
