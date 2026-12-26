@@ -236,6 +236,7 @@ async def call_ai(
     api_keys = [
         settings.openrouter_api_key1,
         settings.openrouter_api_key2,
+        settings.openrouter_api_key3,
     ]
 
     api_keys = [

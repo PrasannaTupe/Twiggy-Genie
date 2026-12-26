@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     # OpenRouter
     openrouter_api_key1: str = ""
     openrouter_api_key2: str = ""
+    openrouter_api_key3: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
 
     # Fallback model for other agents
