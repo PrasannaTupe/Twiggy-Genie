@@ -1,6 +1,5 @@
 "use client";
-
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   SignInButton,
   SignUpButton,
@@ -795,6 +794,9 @@ export default function AppShell() {
   const [chatSidebarOpen, setChatSidebarOpen] = useState(true);
   const [chatThreads, setChatThreads] = useState<ChatThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [isListening, setIsListening] = useState(false);
+  const recognitionRef = useRef<any>(null);
+  const speechBaseInputRef = useRef("");
 
   const token = useCallback(async () => {
     if (!isSignedIn) return null;
@@ -1395,6 +1397,98 @@ export default function AppShell() {
     });
   }
 
+  function stopMic() {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // Ignore if already stopped
+      }
+      recognitionRef.current = null;
+    }
+    setIsListening(false);
+  }
+
+  function toggleMic() {
+    if (isListening) {
+      stopMic();
+      return;
+    }
+
+    if (typeof window === "undefined") return;
+
+    const SpeechRecognitionCtor =
+      (window as any).SpeechRecognition ||
+      (window as any).webkitSpeechRecognition;
+
+    if (!SpeechRecognitionCtor) {
+      setPageError(
+        "Voice typing is not supported in this browser. Please use Google Chrome or Microsoft Edge.",
+      );
+      return;
+    }
+
+    const recognition = new SpeechRecognitionCtor();
+    recognition.lang = "en-IN"; // Outputs English + Hinglish in Roman script
+    recognition.continuous = true;
+    recognition.interimResults = true;
+
+    // Remember whatever text is already in the input box so we append to it
+    speechBaseInputRef.current = chatInput ? `${chatInput.trim()} ` : "";
+    recognition.onstart = () => {
+      setIsListening(true);
+    };
+
+
+    recognition.onresult = (event: any) => {
+      let finalText = "";
+      let interimText = "";
+
+      for (let i = 0; i < event.results.length; i += 1) {
+        const result = event.results[i];
+        const text = result[0]?.transcript || "";
+        if (result.isFinal) {
+          finalText += `${text} `;
+        } else {
+          interimText += text;
+        }
+      }
+
+      const combined = `${speechBaseInputRef.current}${finalText}${interimText}`;
+      setChatInput(combined.replace(/\s+/g, " ").trimStart());
+    };
+
+    recognition.onerror = (event: any) => {
+      console.error("[MIC] error:", event.error, event);
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        setPageError(
+          "Microphone permission was denied. Please allow mic access in your browser settings.",
+        );
+      } else if (event.error !== "no-speech" && event.error !== "aborted") {
+        setPageError(`Voice error: ${event.error}`);
+      }
+      stopMic();
+    };
+
+    recognition.onend = () => {
+      setIsListening(false);
+      recognitionRef.current = null;
+    };
+
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+    } catch {
+      stopMic();
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      stopMic();
+    };
+  }, []);
+
   function startNewChat() {
     setActiveThreadId(null);
     setConversationId(null);
@@ -1452,6 +1546,7 @@ export default function AppShell() {
   }
 
   async function sendChatMessage(overrideText?: string) {
+    if (isListening) stopMic();
     const trimmed = (overrideText ?? chatInput).trim();
     if (!trimmed || chatBusy) return;
 
@@ -3283,7 +3378,11 @@ export default function AppShell() {
                       <input
                         value={chatInput}
                         onChange={(event) => setChatInput(event.target.value)}
-                        placeholder="Ask Twiggy Genie for restaurants, dishes, allergens, or orders..."
+                        placeholder={
+                          isListening
+                            ? "Listening… speak in English or Hinglish"
+                            : "Ask Twiggy Genie for restaurants, dishes, allergens, or orders..."
+                        }
                         disabled={chatBusy}
                         maxLength={10000}
                         style={{
@@ -3296,6 +3395,32 @@ export default function AppShell() {
                           padding: "0.45rem 0",
                         }}
                       />
+                      <button
+                        type="button"
+                        onClick={toggleMic}
+                        disabled={chatBusy}
+                        aria-label={isListening ? "Stop voice input" : "Start voice input"}
+                        title={isListening ? "Stop listening" : "Speak in English or Hinglish"}
+                        style={{
+                          width: "40px",
+                          height: "40px",
+                          minWidth: "40px",
+                          borderRadius: "12px",
+                          border: isListening
+                            ? "1px solid #dc2626"
+                            : "1px solid #e6d8c8",
+                          backgroundColor: isListening ? "#fee2e2" : "#fffaf3",
+                          color: isListening ? "#dc2626" : "#7c3f00",
+                          cursor: chatBusy ? "not-allowed" : "pointer",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          fontSize: "1.05rem",
+                          transition: "all 0.15s ease",
+                        }}
+                      >
+                        {isListening ? "⏹" : "🎤"}
+                      </button>
                       <button
                         type="submit"
                         className="button button-orange"
