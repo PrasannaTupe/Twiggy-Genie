@@ -59,7 +59,7 @@ def create_app() -> FastAPI:
         debug=settings.debug,
         lifespan=lifespan,
     )
-
+    logger.info("CORS_ORIGINS raw=%r parsed=%r", settings.cors_origins, settings.cors_origin_list)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
