@@ -137,6 +137,11 @@ EVAL_START=1 EVAL_LIMIT=20 python evaluation/run_eval.py
 * **Intents #31–#40**: 10 / 10 PASS (100%)
 * **Intent #21**: 1 transient DNS/network `502` during batch 2
 
+### Eval Failure Analysis & Fix
+
+- **Baseline issue:** Intents **#10** (veg, `soy` allergen) and **#19** (non-veg, `egg` allergen) were flagged with `did_not_refuse_or_offer_alternative` because the `answer_agent` v3 prompt did not explicitly require naming the conflicting allergen and offering safe alternatives.
+- **Change made:** Upgraded `answer_agent` to **v4** in Supabase (`ai_prompts`) with a dedicated **Allergen & Diet Safety** instruction requiring the model to explicitly decline conflicting dishes, name the allergen/diet conflict, and offer safe alternatives.
+- **Targeted re-test:** Intent **#19** moved from **FAIL → PASS** (`104.5 s`, 0 violations), bringing overall results to **38 / 39 (97.4%)** passing on completed intents. Intent **#10** (`71.8 s`) remained flagged by the keyword evaluator and is scheduled for manual response review.
 ---
 
 ## Project Structure
