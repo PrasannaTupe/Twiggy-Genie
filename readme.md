@@ -2,8 +2,12 @@
 
 AI-powered food discovery and ordering assistant with a **FastAPI** commerce backend, a **remote Streamable HTTP MCP server (`/mcp`)**, and a **Next.js** chat interface. Every cart, order, dietary restriction, allergen check, and confirmation ID is enforced server-side in Python and PostgreSQL (Supabase).
 
----
+### Glimpses:
+<img width="1470" height="835" alt="image" src="https://github.com/user-attachments/assets/467848ac-3fa2-4a45-ac3a-713bb16bc1a5" />
+<img width="1470" height="835" alt="image" src="https://github.com/user-attachments/assets/d5382c6d-f0b9-4f02-b325-5fcd0a008410" />
+<img width="1470" height="836" alt="image" src="https://github.com/user-attachments/assets/807a5588-14da-4536-aaf5-3535c951bafa" />
 
+---
 ## Architecture
 
 - **Commerce Backend (`backend/app/`)**: FastAPI + Supabase (PostgreSQL) handling restaurants, menus, carts, orders, user profiles, and an automatic background order-status simulator (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`).
