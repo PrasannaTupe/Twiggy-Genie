@@ -19,7 +19,7 @@ from app.api.routes.cart import router as cart_router
 from app.api.routes.orders import router as orders_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.eval import router as eval_router
-from app.mcp_server import create_mcp_app
+from app.mcp_server import create_mcp_app, mcp
 
 logging.basicConfig(
     level=logging.INFO,
@@ -38,7 +38,9 @@ async def lifespan(application: FastAPI):
         simulator_task = asyncio.create_task(run_order_simulator())
 
     try:
-        yield
+        # Mounted apps don't run their own lifespan, so start MCP here.
+        async with mcp.session_manager.run():
+            yield
     finally:
         if simulator_task is not None:
             simulator_task.cancel()

@@ -4,6 +4,7 @@ from typing import Any
 
 from fastapi.security import HTTPAuthorizationCredentials
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -21,6 +22,10 @@ mcp = FastMCP(
     "Twiggy Genie",
     stateless_http=True,
     streamable_http_path="/",
+    # Served on a public hostname; every request needs a bearer token.
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=False,
+    ),
 )
 
 
